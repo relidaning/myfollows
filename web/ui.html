@@ -864,7 +864,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
            direct single-tap toggles; the tag icon opens #playerSheet below
            for rating, tags and channel actions instead of showing them inline. -->
       <div id="playerRail">
-        <button id="playerPauseToggle" class="rail-btn" title="Play / pause (Space)" aria-label="Play or pause video"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 5 9 7-9 7zM17 5v14M21 5v14"/></svg></button>
         <button id="playerStarToggle" class="rail-btn" title="Star for later review" aria-label="Star video" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg></button>
         <button id="playerWatchLaterToggle" class="rail-btn" title="Watch later" aria-label="Watch later" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></button>
         <button id="playerSheetToggle" class="rail-btn" title="Rate and tag" aria-label="Rate and tag" aria-expanded="false" aria-controls="playerSheet">
@@ -878,6 +877,11 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
         <div id="playerTitleRow">
           <div class="title" id="playerTitle"></div>
         </div>
+        <details id="playerSummary" hidden style="width:100%;max-width:640px">
+          <summary>AI summary</summary>
+          <p id="playerSummaryText"></p>
+          <small id="playerSummaryTags"></small>
+        </details>
         <div id="playerLink"><span id="playerYtNotice" role="status"></span></div>
         <div id="playerChannelRow">
           <span class="platform-badge" id="playerPlatformBadge"></span>
@@ -1118,6 +1122,22 @@ function escapeHtml(s) {
 }
 
 let playerVideos = [];
+async function loadPlayerSummary(videoId, generation) {
+  const section = document.getElementById('playerSummary');
+  section.hidden = true;
+  section.open = false;
+  try {
+    const response = await fetch(`/api/videos/${encodeURIComponent(videoId)}/summary`);
+    if (!response.ok) return;
+    const result = await response.json();
+    if (generation !== playbackGeneration || currentVideo?.id !== videoId || !result.summary) return;
+    document.getElementById('playerSummaryText').textContent = result.summary;
+    document.getElementById('playerSummaryTags').textContent =
+      [`Based on ${result.source}`, ...(result.tags || [])].join(' · ');
+    section.hidden = false;
+  } catch {}
+}
+
 function openPlayer(v) {
   if (!playerOverlay.classList.contains('show')) playerVideos = currentVideos.slice();
   playbackGeneration++;
@@ -1146,6 +1166,7 @@ function openPlayer(v) {
   playerOverlay.classList.add('show');
   currentPlatform = v.platform;
   currentVideo = v;
+  loadPlayerSummary(v.id, playbackGeneration);
   playerRefreshBtn.disabled = false;
   clearTimeout(ytFallbackTimer); // stop any pending "blocked" check armed for
     // whatever was playing before — otherwise it could fire later and show
@@ -1569,7 +1590,6 @@ document.getElementById('playerFullscreen').addEventListener('click', toggleVide
 // doesn't fire a synthetic click (mobile browsers suppress it on real
 // finger movement), so this only fires for genuine taps, never swipes.
 playerYtCapture.addEventListener('click', togglePause);
-document.getElementById('playerPauseToggle').addEventListener('click', togglePause);
 
 // The creator name links directly to the source video.
 

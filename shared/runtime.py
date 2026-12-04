@@ -27,13 +27,21 @@ SYNC_INTERVAL = setting('sync_interval_minutes', 60, 5, 1440) * 60
 SYNC_HOUR = setting('sync_hour', 6, 0, 23)
 SYNC_LIMIT = setting('sync_limit', 100, 1, 500)
 PORT = setting('port', 8082, 1, 65535)
+MCP_PORT = setting('mcp_port', 8085, 1, 65535)
+MCP_TIMEOUT = setting('mcp_timeout_seconds', 290, 1, 3600)
+MCP_HOST = os.environ.get('MCP_HOST', _config.get('app', 'mcp_host', fallback='127.0.0.1'))
+MCP_URL = os.environ.get('MCP_URL', f'http://127.0.0.1:{MCP_PORT}/mcp')
+SUMMARY_ENABLED = setting('summary_enabled', 1, 0, 1)
+SUMMARY_TIMEOUT = setting('summary_timeout_seconds', 120, 5, 900)
+SUMMARY_MODEL = os.environ.get('SUMMARY_MODEL', _config.get('app', 'summary_model'))
+OLLAMA_URL = os.environ.get('OLLAMA_URL', _config.get('app', 'ollama_url')).rstrip('/')
 RETENTION = setting('log_retention_days', 14, 1, 365)
 LOG_DIR = ROOT / os.environ.get('LOG_DIR', _config.get('app', 'log_dir', fallback='../logs'))
 
 
 class DailyHandler(logging.Handler):
     def emit(self, record):
-        if not record.getMessage().startswith(('sync_operation ', 'sync_job_error ', 'Application started')):
+        if not record.getMessage().startswith(('sync_operation ', 'sync_job_error ', 'summary_operation ', 'Application started')):
             return
         try:
             now = dt.datetime.now(dt.timezone.utc)
@@ -50,9 +58,18 @@ class DailyHandler(logging.Handler):
                     except ValueError:
                         continue
                     if (now.date() - date).days >= RETENTION:
-                        old.unlink()
+                        old.unlink(missing_ok=True)
         except Exception:
             self.handleError(record)
+
+
+def configure_logging():
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+        datefmt="%Y-%m-%dT%H:%M:%S",
+    )
+    logging.getLogger().addHandler(DailyHandler())
 
 
 state_lock = threading.Lock()

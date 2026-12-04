@@ -22,7 +22,7 @@ def main():
             nonlocal fail_labels
             request = route.request
             if request.url == "http://myfollows.test/":
-                route.fulfill(content_type="text/html", body=(ROOT / "douyin-mcp/ui.html").read_text())
+                route.fulfill(content_type="text/html", body=(ROOT / "web/ui.html").read_text())
                 return
             if request.method == "POST":
                 writes.append((request.url, request.post_data_json))

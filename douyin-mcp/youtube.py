@@ -1,4 +1,4 @@
-"""YouTube subscriptions fetcher — Playwright-driven, mirrors server.py's
+"""YouTube subscriptions fetcher — Playwright-driven, mirrors douyin.py's
 Douyin flow but differs in one important way: Google actively blocks
 automated credential entry, and there is no QR-scan login like Douyin's, so
 login can't be fully headless/self-service. Instead:
@@ -509,6 +509,44 @@ async def _is_subscribed(page, handle: str) -> bool:
         await page.mouse.wheel(0, 2000)
         await page.wait_for_timeout(400)
     return await page.locator(f"a[href*='{handle}']").first.count() > 0
+
+
+async def video_text(video_id: str) -> dict:
+    """Read the description and any caption track exposed by the YouTube player."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return {}
+    async with _headless_lock:
+        ctx = await _get_headless_context(fresh=False)
+        page = await ctx.new_page()
+        try:
+            await page.goto(f"https://www.youtube.com/watch?v={video_id}",
+                            wait_until="domcontentloaded", timeout=20000)
+            return await page.evaluate("""async (id) => {
+                const response = document.querySelector('#movie_player')?.getPlayerResponse?.()
+                    ?? window.ytInitialPlayerResponse;
+                if (response?.videoDetails?.videoId !== id) return {};
+                const description = response.videoDetails.shortDescription?.slice(0, 5000) || '';
+                const tracks = response.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+                const track = tracks.find(t => t.kind !== 'asr') || tracks[0];
+                if (track) {
+                    const url = new URL(track.baseUrl);
+                    if (url.origin === location.origin && url.pathname === '/api/timedtext') {
+                        url.searchParams.set('fmt', 'json3');
+                        try {
+                            const res = await fetch(url, {signal: AbortSignal.timeout(8000)});
+                            if (res.ok) {
+                                const captions = (await res.json()).events
+                                    .flatMap(event => (event.segs || []).map(seg => seg.utf8))
+                                    .join(' ').trim();
+                                if (captions) return {captions: captions.slice(0, 48000), description};
+                            }
+                        } catch {}
+                    }
+                }
+                return {description};
+            }""", video_id)
+        finally:
+            await page.close()
 
 
 async def unsubscribe(video_id: str) -> dict:

@@ -15,7 +15,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'douyin-mcp'))
+sys.path.insert(0, str(ROOT / 'shared'))
 sys.path.insert(0, str(ROOT / 'scripts'))
 import runtime
 from sync_report import aggregate, render
@@ -55,7 +55,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(jobs.snapshot()['error'], '')
 
     def test_sync_start_api_is_nonblocking_and_validates_limit(self):
-        tree = ast.parse((ROOT / 'douyin-mcp/server.py').read_text())
+        tree = ast.parse((ROOT / 'web/server.py').read_text())
         function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'api_sync_start')
         function.decorator_list = []
         entered, release = threading.Event(), threading.Event()
@@ -90,7 +90,7 @@ class RuntimeTests(unittest.TestCase):
             self.assertEqual(runtime.next_sync_time(now), now + dt.timedelta(hours=1))
 
     def test_configuration_independent_of_cwd_and_validated(self):
-        env = dict(os.environ, PYTHONPATH=str(ROOT / 'douyin-mcp'), SYNC_INTERVAL_MINUTES='15')
+        env = dict(os.environ, PYTHONPATH=str(ROOT / 'shared'), SYNC_INTERVAL_MINUTES='15')
         result = subprocess.run([sys.executable, '-c', 'import runtime; print(runtime.SYNC_INTERVAL)'],
                                 cwd='/tmp', env=env, capture_output=True, text=True)
         self.assertEqual(result.stdout.strip(), '900')
@@ -127,7 +127,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_scheduler_continues_after_one_platform_fails(self):
         # Extract the scheduler without importing app modules or opening account data.
-        tree = ast.parse((ROOT / 'douyin-mcp/server.py').read_text())
+        tree = ast.parse((ROOT / 'web/server.py').read_text())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_perform_sync')
         from unittest.mock import MagicMock
         httpx = MagicMock()

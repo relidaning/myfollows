@@ -19,13 +19,14 @@ class TestConnection(sqlite3.Connection):
 
 class FeedPaginationTests(unittest.TestCase):
     def setUp(self):
-        tree = ast.parse((ROOT / 'douyin-mcp/common.py').read_text())
+        tree = ast.parse((ROOT / 'shared/common.py').read_text())
         self.columns = ast.literal_eval(next(n.value for n in tree.body if isinstance(n, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == '_VIDEO_COLUMNS' for t in n.targets)))
         self.conn = sqlite3.connect(':memory:', factory=TestConnection)
         definitions = [f'{c} INTEGER' if c in ('watched', 'starred', 'watch_later', 'interest_score') else f'{c} TEXT'
                        for c in self.columns]
         self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) + ')')
+        self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT)')
         self.conn.execute('CREATE TABLE creators (platform TEXT, name TEXT, unlisted INTEGER)')
         for i in range(123):
             self.conn.execute('INSERT INTO videos (id, platform, title, user, published_at, watched, starred, watch_later, labels) '
@@ -33,7 +34,7 @@ class FeedPaginationTests(unittest.TestCase):
                               (f'{i:03}', 'youtube' if i % 2 else 'douyin', 'Straße %_ video' if i == 0 else f'Video {i}',
                                'Alpha' if i % 3 else 'Beta', None if i < 3 else '2026-11-16T12:00:00',
                                i % 2, i % 2, 'ai_tech' if i % 2 else 'english'))
-        tree = ast.parse((ROOT / 'douyin-mcp/server.py').read_text())
+        tree = ast.parse((ROOT / 'web/server.py').read_text())
         route = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'api_videos')
         route.decorator_list = []
         scope = dict(Request=object, Response=object, base64=base64, binascii=binascii, json=json,
@@ -78,6 +79,11 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertNotIn('000', [v['id'] for v in self.page(limit='50')['videos']])
         self.assertEqual([v['id'] for v in self.page(limit='50', q='STRASSE')['videos']], ['000'])
         self.assertEqual([v['id'] for v in self.page(limit='50', q='%_')['videos']], ['000'])
+
+    def test_search_matches_suggested_tags(self):
+        self.conn.execute("INSERT INTO video_summaries VALUES (?, ?, ?)",
+                          ('000', 'ready', json.dumps(['LoRA'])))
+        self.assertEqual([v['id'] for v in self.page(limit='50', q='lora')['videos']], ['000'])
 
     def test_filters_and_hidden_creators(self):
         params = dict(limit='50', platform='youtube', user='Alpha', label='ai_tech', starred='true', watch_later='true')

@@ -1,7 +1,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
-const html = fs.readFileSync('douyin-mcp/ui.html', 'utf8');
+const html = fs.readFileSync('web/ui.html', 'utf8');
 const source = html.slice(html.indexOf('async function recoverDouyinPlayback()'), html.indexOf("playerVideo.addEventListener('error'"));
 function element() {
   const classes = new Set();

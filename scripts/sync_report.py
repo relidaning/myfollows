@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 
 
-def aggregate(root, days=7, today=None):
+def aggregate(root, days=7, today=None, mode="sync"):
+    prefix = mode + "_operation "
     today = today or dt.datetime.now(dt.timezone.utc).date()
     rows = []
     malformed = 0
@@ -24,9 +25,12 @@ def aggregate(root, days=7, today=None):
             for line in raw.splitlines():
                 try:
                     event = json.loads(line)['event']
-                    if not event.startswith('sync_operation '):
+                    if not event.startswith(prefix):
                         continue
-                    op = json.loads(event[len('sync_operation '):])
+                    op = json.loads(event[len(prefix):])
+                    if mode == 'summary':
+                        op['ok'] = op['status'] in ('ready', 'unavailable')
+                        op['fetched'] = int(op['status'] == 'ready')
                     if not isinstance(op['ok'], bool) or op['duration_seconds'] < 0 or op['fetched'] < 0:
                         raise ValueError()
                     operations.append(op)
@@ -42,7 +46,12 @@ def aggregate(root, days=7, today=None):
     return rows, malformed
 
 
-def render(rows, malformed):
+def render(rows, malformed, mode="sync"):
+    title = "Summary attempts" if mode == "summary" else "Sync history"
+    items = "Summaries generated" if mode == "summary" else "Items fetched"
+    coverage = ("Each attempt is counted, including retries. Items with unavailable source material do not count as failures."
+                if mode == "summary" else
+                "Scheduled, startup and background manual operations. Partial syncs count as failures. Fetched items include existing videos.")
     body = []
     for row in rows:
         count = row['count']
@@ -55,13 +64,11 @@ def render(rows, malformed):
     return ("<!doctype html><meta charset='utf-8'><title>Sync history</title>"
             "<style>body{font:16px system-ui;max-width:1100px;margin:40px auto;padding:16px}"
             "td,th{padding:10px;text-align:left}meter{width:100px}</style>"
-            "<h1>Sync history · UTC daily buckets</h1>"
+            f"<h1>{title} · UTC daily buckets</h1>"
             f"<p>Generated {dt.datetime.now(dt.timezone.utc).isoformat()}. Skipped malformed records / truncated files: {malformed}.</p>"
-            "<p>Scheduled, startup and background manual operations; legacy blocking API calls and individual retries excluded. "
-            "A partial sync counts as failed. Missing records mean unavailable coverage. "
-            "Fetched items include existing videos, not unique new items.</p>"
+            f"<p>{coverage} Missing records mean unavailable coverage.</p>"
             "<table><tr><th>Date (UTC)</th><th>Platform</th><th>Runs</th><th>Failure rate</th>"
-            "<th>Mean duration (s)</th><th>Items fetched</th><th>Log coverage</th></tr>" + ''.join(body) + '</table>')
+            f"<th>Mean duration (s)</th><th>{items}</th><th>Log coverage</th></tr>" + ''.join(body) + '</table>')
 
 
 if __name__ == '__main__':
@@ -69,6 +76,7 @@ if __name__ == '__main__':
     parser.add_argument('--logs', type=Path, default=Path(__file__).resolve().parents[1] / 'logs')
     parser.add_argument('--days', type=int, choices=range(1, 32), default=7)
     parser.add_argument('--output', type=Path, default=Path('/tmp/myfollows-sync-report.html'))
+    parser.add_argument('--mode', choices=('sync', 'summary'), default='sync')
     args = parser.parse_args()
-    args.output.write_text(render(*aggregate(args.logs, args.days)), encoding='utf-8')
+    args.output.write_text(render(*aggregate(args.logs, args.days, mode=args.mode), mode=args.mode), encoding='utf-8')
     print(args.output)

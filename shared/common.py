@@ -84,6 +84,17 @@ def _classify_labels(title: str, content: str) -> list[str]:
 
 def _db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH)
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            _ensure_schema(conn)
+    except Exception:
+        conn.close()
+        raise
+    return conn
+
+
+def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS videos (
@@ -109,12 +120,13 @@ def _db() -> sqlite3.Connection:
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS creators (
-            name TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
             platform TEXT NOT NULL DEFAULT 'douyin',
             avatar_url TEXT,
             unread_count INTEGER NOT NULL DEFAULT 0,
             updated_at TEXT,
-            unlisted INTEGER NOT NULL DEFAULT 0
+            unlisted INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY (platform, name)
         )
         """
     )
@@ -139,6 +151,29 @@ def _db() -> sqlite3.Connection:
     # CREATE TABLE IF NOT EXISTS doesn't add columns/change the PK of a table
     # created by an earlier schema version — migrate in place instead of
     # dropping data.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS video_summaries (
+            video_id TEXT PRIMARY KEY,
+            status TEXT NOT NULL DEFAULT 'pending',
+            retry_at INTEGER NOT NULL DEFAULT 0,
+            attempts INTEGER NOT NULL DEFAULT 0,
+            source TEXT,
+            summary TEXT,
+            tags TEXT,
+            model TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS enqueue_video_summary AFTER INSERT ON videos
+        BEGIN INSERT OR IGNORE INTO video_summaries(video_id) VALUES (NEW.id); END
+    """)
+    conn.execute("""
+        CREATE TRIGGER IF NOT EXISTS delete_video_summary AFTER DELETE ON videos
+        BEGIN DELETE FROM video_summaries WHERE video_id = OLD.id; END
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS video_summary_queue ON video_summaries(status, retry_at)
+    """)
     video_cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
     if "play_url" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN play_url TEXT")
@@ -153,35 +188,34 @@ def _db() -> sqlite3.Connection:
     if "watch_later" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN watch_later INTEGER NOT NULL DEFAULT 0")
 
-    creator_cols = {row[1] for row in conn.execute("PRAGMA table_info(creators)")}
-    if "platform" not in creator_cols:
-        # `name` alone was the PK pre-YouTube; a creator name could in
-        # principle collide across platforms, so widen the key to
-        # (platform, name). SQLite can't ALTER a primary key in place —
-        # rebuild the table.
+    creator_info = list(conn.execute("PRAGMA table_info(creators)"))
+    creator_cols = {row[1] for row in creator_info}
+    key_columns = {row[1] for row in creator_info if row[5]}
+    if key_columns != {"platform", "name"}:
+        # Legacy tables used name alone, even in some builds with a platform column.
         conn.execute(
             """
             CREATE TABLE creators_new (
-                name TEXT,
+                name TEXT NOT NULL,
                 platform TEXT NOT NULL DEFAULT 'douyin',
                 avatar_url TEXT,
                 unread_count INTEGER NOT NULL DEFAULT 0,
                 updated_at TEXT,
+                unlisted INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (platform, name)
             )
             """
         )
+        platform = "platform" if "platform" in creator_cols else "'douyin'"
+        unlisted = "unlisted" if "unlisted" in creator_cols else "0"
         conn.execute(
-            "INSERT INTO creators_new (name, platform, avatar_url, unread_count, updated_at) "
-            "SELECT name, 'douyin', avatar_url, unread_count, updated_at FROM creators"
+            "INSERT INTO creators_new (name, platform, avatar_url, unread_count, updated_at, unlisted) "
+            f"SELECT name, {platform}, avatar_url, unread_count, updated_at, {unlisted} FROM creators"
         )
         conn.execute("DROP TABLE creators")
         conn.execute("ALTER TABLE creators_new RENAME TO creators")
-        creator_cols = {row[1] for row in conn.execute("PRAGMA table_info(creators)")}
-    if "unlisted" not in creator_cols:
+    elif "unlisted" not in creator_cols:
         conn.execute("ALTER TABLE creators ADD COLUMN unlisted INTEGER NOT NULL DEFAULT 0")
-    conn.commit()
-    return conn
 
 
 def upsert_videos(videos: list[dict], platform: str) -> tuple[int, int]:
@@ -193,6 +227,8 @@ def upsert_videos(videos: list[dict], platform: str) -> tuple[int, int]:
     here rather than in the caller, so both platforms' sync paths get this
     for free."""
     conn = _db()
+    # Serialize the blocklist check with writes from the web service.
+    conn.execute("BEGIN IMMEDIATE")
     blocked = {
         row[0] for row in conn.execute("SELECT name FROM blocked_creators WHERE platform = ?", (platform,))
     }
@@ -238,6 +274,8 @@ def upsert_creators(creators: list[dict], platform: str) -> None:
     if not creators:
         return
     conn = _db()
+    # Serialize the blocklist check with writes from the web service.
+    conn.execute("BEGIN IMMEDIATE")
     blocked = {
         row[0] for row in conn.execute("SELECT name FROM blocked_creators WHERE platform = ?", (platform,))
     }

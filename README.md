@@ -8,11 +8,11 @@ any other LLM at runtime.
 
 ## Overview
 
-- **douyin-mcp** (Docker, port 8082) — a Python server (FastMCP/Starlette,
-  `server.py` + `common.py` + `youtube.py`) wrapping Playwright/Chromium
-  sessions against douyin.com and youtube.com, plus a REST API and the web
-  UI, all on the same port. (The directory is still named `douyin-mcp` for
-  history's sake; it now serves both platforms.)
+- **web** serves the browser UI and REST API using Starlette and Uvicorn
+  (`web/server.py`). It listens on `0.0.0.0:8082` and owns scheduled sync.
+- **douyin-mcp** serves MCP on `127.0.0.1:8085/mcp`
+  (`douyin-mcp/mcp_server.py`). The web service calls its tools for Douyin
+  and YouTube browser operations. The MCP process owns both browser sessions.
 - **The web UI at `http://localhost:8082/` is the whole app.** It shows a
   thumbnail grid of videos from both platforms (filterable by platform or
   creator), lets you mark videos watched/unwatched, play videos inline, and
@@ -57,7 +57,7 @@ playback and reveals access to those controls; Space resumes. YouTube controls
 use controls=1; their final visibility is managed by YouTube itself, not an
 unsupported show-controls API.
 
-UI styling and responsive breakpoints live in `douyin-mcp/ui.html`; no frontend
+UI styling and responsive breakpoints live in `web/ui.html`; no frontend
 build step or new dependency is required. Rebuild the image to serve changes.
 
 The homepage fetches 50 videos initially and appends the next 50 near the
@@ -126,14 +126,18 @@ Only explicit player errors show a fallback. Embedded playback can still be
 restricted by YouTube. Event meanings follow the
 [YouTube IFrame API reference](https://developers.google.com/youtube/iframe_api_reference).
 
-Edit `douyin-mcp/settings.ini` for the sync interval, daily hour, fetch limit,
+Edit `shared/settings.ini` for the sync interval, daily hour, fetch limit,
 port, log location and retention. Matching uppercase environment variables
 override the file; integer settings are validated at startup. Relative log
 paths resolve against the source directory, independently of the launch cwd.
 `DATA_DIR`, browser session paths and `YOUTUBE_PROXY_SERVER` retain their existing
 environment configuration. Rebuild the image after changing the shipped settings
-or application source. A port change also requires updating the Dockerfile's
-healthcheck and clients; it is not a deployment-wide automatic migration.
+or application source. Set `WEB_PORT` and `MCP_PORT` in the Compose
+environment to change listener ports and health checks together. Update
+external clients when changing a port. The web service defaults to loopback
+for its MCP connection and can override that URL with `MCP_URL` when run
+directly. Both containers use host networking for the local MCP endpoint,
+desktop display and YouTube proxy.
 
 Operational logs append to `logs/YYYY-MM-DD.log` in UTC, with 14-day retention.
 Compose persists `/app/logs` to `./logs` at the repository root. Only payload-free
@@ -151,17 +155,20 @@ scheduled runs are included; legacy blocking API calls and retries are excluded.
 Reads are limited to 31 days and 8 MiB per day. The report contains aggregate
 metrics and never includes raw log lines.
 
-The inspected layout keeps platform code and UI together in `douyin-mcp/`,
-maintenance commands in `scripts/`, checks in `tests/`, and mutable data in the
-ignored `data/` and `logs/` directories. No existing file moves were needed for
-these sync/playback fixes; `runtime.py` owns shared settings, operation logging
-and scheduler state without importing platform adapters.
+The UI, REST API, and scheduler live in `web/`. The MCP server and browser
+adapters live in `douyin-mcp/`. Each service has its own Dockerfile and uses
+the database code, runtime helpers, and settings in `shared/`.
+Maintenance commands live in `scripts/`, checks in `tests/`, and mutable
+data in the ignored `data/` and `logs/` directories.
+Both containers use the same SQLite database. The MCP service writes
+platform data and owns the saved sessions, while the web service manages
+viewer state. Only the web process runs the scheduler.
 
 | Role | Implementation / source of truth | Replacement boundary |
 | --- | --- | --- |
-| API and server | FastMCP/Starlette, `douyin-mcp/requirements.txt`, `server.py` | A framework change must preserve REST shapes, streaming and MCP routes. |
-| Platform collection | Playwright, `server.py` / `youtube.py` | Selector/API changes require adapter code and live verification; session formats are browser-specific. |
-| Storage | SQLite, `common.py`, `DATA_DIR` | A database engine change needs SQL/schema adaptation and explicit data migration. |
+| HTTP and MCP | Starlette/Uvicorn in `web/server.py`, FastMCP in `douyin-mcp/mcp_server.py` | Preserve the REST and MCP contracts when replacing either server. |
+| Platform collection | Playwright, `douyin.py` / `youtube.py` | Selector/API changes require adapter code and live verification; session formats are browser-specific. |
+| Storage | SQLite, `shared/common.py`, `DATA_DIR` | A database engine change needs SQL/schema adaptation and explicit data migration. |
 | Playback/UI | Native video, YouTube iframe, `ui.html` | A provider change needs player/event integration; changing a URL alone is insufficient. |
 | Scheduling/operations | Standard library, `runtime.py`, `settings.ini` | Timing settings are value changes; external scheduling must disable/replace the internal loop to avoid duplicates. |
 
@@ -172,13 +179,34 @@ python3 -m unittest discover -s tests -v
 node tests/playback.test.cjs
 ```
 
+## Local video summaries
+
+New feed entries are queued automatically. The web worker uses local Ollama
+with `qwen3.5:4b`. YouTube uses captions when the player exposes a readable
+track and falls back to the description. Douyin currently uses its post
+description. Items with no additional source text are skipped. Long captions
+are sampled across the video. Existing entries are not automatically backfilled.
+
+Open **AI summary** in the player to see the summary, source, and suggested
+tags. Feed search includes suggested tags. Manual tags and keyword filters
+are independent of model output. The SQLite queue survives restarts and
+retries transient failures without blocking feed sync.
+
+Configure `SUMMARY_ENABLED`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT_SECONDS`, and
+`OLLAMA_URL` through `shared/settings.ini` or environment overrides. Generate
+an attempt and latency report from the daily UTC logs:
+
+```bash
+python3 scripts/sync_report.py --mode summary --output /tmp/myfollows-summaries.html
+```
+
 ## Running it
 
 ```bash
-docker compose up -d
+docker compose up -d --build --wait
 ```
 
-First run builds the image (Playwright + Chromium, ~1-2GB). Persists to
+The first run builds both images. The MCP image supplies Playwright and Chromium. Both services share
 `data/` (gitignored — the `*storage_state.json` files hold live session
 cookies, never commit them):
 - `storage_state.json` — Douyin login session
@@ -203,7 +231,7 @@ server-side IP/fingerprint risk-control, not a bug, and no retry-immediately
 or client-side flag fixes it. Confirmed 2026-07-28 on a flagged sandbox
 network; resolved by running the container from a normal residential/office
 network. A `reason: stale_selector` error instead means Douyin's login DOM
-changed — fix `QR_SELECTOR`/`LOGGED_IN_SELECTOR` in `server.py`.
+changed — fix `QR_SELECTOR`/`LOGGED_IN_SELECTOR` in `douyin.py`.
 
 ## YouTube login
 
@@ -269,12 +297,11 @@ YouTube's DOM likely changed — inspect
 `https://www.youtube.com/feed/subscriptions` with devtools and update
 `VIDEO_CARD_SELECTOR`/`_scrape_subscriptions` in `youtube.py`.
 
-## MCP tools (douyin-mcp) — optional, for Claude Code
+## MCP tools (douyin-mcp)
 
-Not required for normal use — the UI's "Sync now"/"Fix old links" buttons
-and self-service login cover everything. Wire `http://localhost:8082/mcp`
-into a project's `.mcp.json` only if you want to trigger these from a Claude
-Code chat session.
+The web service calls these tools for login and sync. To use them from
+Claude Code on the same host, configure `http://127.0.0.1:8085/mcp` in the
+project's `.mcp.json`.
 
 | Tool | Purpose |
 |---|---|
@@ -288,7 +315,7 @@ Code chat session.
 | `youtube_login_wait(timeout_sec=180)` | Blocks until the interactive login completes, then persists the session |
 | `youtube_sync_feed(limit=30)` | Fetches recent videos from `youtube.com/feed/subscriptions`, upserts into the DB. Returns `{fetched, new, total_in_db, creators}` |
 
-## REST API (same port, used by the UI)
+## REST API (web service, used by the UI)
 
 | Endpoint | Purpose |
 |---|---|
@@ -531,7 +558,7 @@ same order of magnitude as a login/sync).
 sidebar (`_scrape_creators`) and YouTube's subscriptions feed
 (`_scrape_subscriptions`) both only ever capture a display name — no
 href/user-id/channel-id — so there's no stored link to jump straight to a
-creator's profile. Both `_unfollow_douyin_creator` (server.py) and
+creator's profile. Both `_unfollow_douyin_creator` (douyin.py) and
 `unsubscribe` (youtube.py) work around this by resolving the creator fresh
 from the specific video you're watching: Douyin visits the video's own
 page and reads `author.sec_uid` out of the intercepted `aweme/detail`
@@ -551,7 +578,7 @@ honestly rather than assuming a click that didn't error means it worked. If
 one reports failure (or silently does nothing), that's the first place to
 check: inspect a real followed-creator profile / subscribed-channel page
 with devtools and update `DOUYIN_FOLLOWED_BUTTON_SELECTOR`/
-`DOUYIN_UNFOLLOW_CONFIRM_SELECTOR` in `server.py` or `CHANNEL_LINK_SELECTOR`/
+`DOUYIN_UNFOLLOW_CONFIRM_SELECTOR` in `douyin.py` or `CHANNEL_LINK_SELECTOR`/
 `SUBSCRIBE_BUTTON_SELECTOR`/`UNSUBSCRIBE_CONFIRM_SELECTOR` in `youtube.py`.
 
 ## Recommended Top 40 (added 2026-08-10)
@@ -586,7 +613,7 @@ the newest 40) before any marking has happened. Same JSON video shape as
 `GET /api/videos` (plus `recommend_score`), so it reuses `card()`/
 `openPlayer()`/keyboard shortcuts in `ui.html` unchanged.
 
-## How the feed sync actually works (read before touching `server.py`)
+## How the feed sync actually works (read before touching `douyin.py`)
 
 Confirmed 2026-07-28, don't relitigate without checking devtools first:
 
@@ -595,7 +622,7 @@ Confirmed 2026-07-28, don't relitigate without checking devtools first:
   the URL never changes. DOM scraping doesn't apply here.
 - **The real data source is the JSON API** the page itself calls,
   `/aweme/v1/web/follow/feed/`, fired on page load and again on each "next"
-  click (cursor-based pagination, no URL change). `server.py` intercepts
+  click (cursor-based pagination, no URL change). `douyin.py` intercepts
   these responses (`_parse_feed_response`) rather than scraping the DOM —
   far more stable, and gives an exact `create_time` unix timestamp, a real
   `share_url`, and a hotlinkable `video.cover.url_list[0]` thumbnail
@@ -697,6 +724,6 @@ cards that appear (title, channel, video id, thumbnail, relative time text).
 - **Don't loop login attempts unattended** — Douyin's QR scan and YouTube's
   interactive desktop-window login both need a human present.
 - **Selectors and the feed API will drift.** Treat an empty feed or missing
-  QR as a maintenance signal — check `server.py`'s selector constants and
+  QR as a maintenance signal — check `douyin.py`'s selector constants and
   `_parse_feed_response` (Douyin) or `youtube.py`'s `VIDEO_CARD_SELECTOR`/
   `_scrape_subscriptions` (YouTube) first, per the sections above.

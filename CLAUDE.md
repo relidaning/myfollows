@@ -35,20 +35,9 @@ README/code.
   in `server.py`, added 2026-07-30) calls `127.0.0.1:8082` over loopback,
   so a squatter doesn't just break UI requests — it silently swallows the
   scheduled sync too.
-- **Never use `GET /mcp` as a liveness probe.** Each such request makes
-  FastMCP's streamable-HTTP manager open a transport session that is never
-  closed — the old Dockerfile `HEALTHCHECK` did this every 30s (measured
-  2026-09-29: +100 MiB RSS per 2000 probes). It also never failed, because
-  `curl -s` without `-f` accepts `/mcp`'s 406. Use the lock-free
-  `/healthz` route instead. As of 2026-09-29 that fix, plus a log cap in
-  compose, is only on branch `opt/myfollows-20260929-0308` and isn't on
-  master (leak and fix re-verified 2026-10-03; held because the
-  `HEALTHCHECK` and log cap can only be proven by a real rebuild +
-  redeploy; its PR #1 was then closed unmerged the same day, branch
-  kept). Related: `server.py` binds `0.0.0.0` (LAN-reachable, no
-  auth), even though the `docker-compose.yml` comment says it's
-  127.0.0.1/host-local. Still open because the phone PWA may rely on LAN
-  access.
+- **Probe the services with `GET /health`.** The web service binds
+  `0.0.0.0:8082`, including on the LAN, and the MCP service binds
+  `127.0.0.1:8085`. Probing `/mcp` can create transport sessions.
 - **Set `DATA_DIR` before importing `common.py` outside the container.**
   It defaults to `/data`, so an ad-hoc host-side import/benchmark silently
   creates a stray empty `/data/videos.db` on the host (happened 2026-09-29).
@@ -71,7 +60,7 @@ README/code.
   re-imported session takes effect without a container restart;
   `scripts/import_youtube_cookies.py` calls it automatically after writing
   the file.
-- **Both cached browsers (`_get_context` in `server.py`,
+- **Both cached browsers (`_get_context` in `douyin.py`,
   `_get_headless_context` in `youtube.py`) live for the whole process.**
   Before PR #5 (merged 2026-10-03, `55f433c`) they were never checked for
   liveness: if Chromium died while idle between the daily syncs, every
@@ -191,7 +180,7 @@ README/code.
   login left unscanned needs a restart (or a `douyin_login_start` call)
   to get a new code.
 - **A Douyin sync must save what it has collected when a later step
-  fails.** `_run_sync` in `server.py` writes to the DB only after the page
+  fails.** `_run_sync` in `douyin.py` writes to the DB only after the page
   work is done, so until 2026-10-13 a next-arrow click that couldn't land
   (a popup covering the arrow) raised after Playwright's default 30 s,
   `/api/sync` answered 500 and every video already captured in that run
@@ -220,9 +209,8 @@ README/code.
   backlog needs that refresh before it plays, and the UI only does it on a
   manual click.
 - **App source isn't bind-mounted — edits to `ui.html`/`server.py`/etc. need
-  a rebuild to take effect.** `docker-compose.yml` only mounts `./data`; the
-  Dockerfile `COPY`s `server.py common.py youtube.py ui.html` into the image
-  at build time. Editing these files on disk does nothing to the running
+  a rebuild to take effect.** The Dockerfile copies the web and MCP source
+  into their respective images at build time. Editing these files on disk does nothing to the running
   container. Confirmed 2026-08-07: a `ui.html` fix appeared not to work
   ("it still behaves the same way") purely because the container was still
   serving the pre-edit image. Always follow source edits with
@@ -239,7 +227,7 @@ README/code.
   panel.
 - **`/api/status` and `/api/youtube/status` block for the full duration of
   any in-progress sync**, because they acquire the same global
-  `asyncio.Lock`/`_headless_lock` (`server.py`/`youtube.py`) that
+  `asyncio.Lock`/`_headless_lock` (`douyin.py`/`youtube.py`) that
   `_run_sync`/the startup sync hold for their entire run — 60-90s+ is normal
   (confirmed 2026-08-09: 74s Douyin + 16s YouTube back-to-back on one boot).
   Historically `ui.html`'s `init()` awaited `checkLogin()` (which calls
@@ -292,7 +280,7 @@ README/code.
      won't catch it — real on-device testing is required for any future
      touch/swipe work here.
 - **The live-platform "Unfollow"/"Unsubscribe" automation
-  (`_unfollow_douyin_creator` in `server.py`, `youtube.unsubscribe`) is
+  (`_unfollow_douyin_creator` in `douyin.py`, `youtube.unsubscribe`) is
   best-effort and known to fail silently on selector drift** — confirmed
   2026-09-18: Douyin's `button:has-text('已关注')` selector (flagged
   UNVERIFIED since 2026-07-29) couldn't find the follow button on a real
