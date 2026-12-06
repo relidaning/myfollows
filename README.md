@@ -40,8 +40,7 @@ Feed preferences, Channels & creators, and Accounts & maintenance sections;
 Back to feed, Escape and browser navigation return to browsing. Creator search
 filters the local creator list independently of feed search. Choose a creator
 to return to their videos, or use Unlist/Relist to manage feed visibility.
-Unwatched, starred, watch-later, platform and label filters plus recommendations
-live in settings. Search and Sync stay visible in the main header.
+Unwatched, starred, watch-later, platform and AI tag filters live in settings. Search and Sync stay visible in the main header.
 
 Phones use larger touch targets, safe-area spacing and a single-column settings
 layout with ordinary page scrolling. Playback adapts to portrait and landscape;
@@ -51,11 +50,10 @@ video more space while retaining access to native playback and rating controls. 
 fit the available viewport without the former 960px cap.
 
 The player uses plain caption text aligned with the video's left edge and
-places the action rail just below midpoint. Progress and seeking use the native
-YouTube or browser video controls; there is no separate app timeline. P pauses
-playback and reveals access to those controls; Space resumes. YouTube controls
-use controls=1; their final visibility is managed by YouTube itself, not an
-unsupported show-controls API.
+places app controls above the YouTube embed and beside Douyin videos. Progress and seeking use the native
+YouTube or browser video controls. You can use the full YouTube embed,
+including its timeline, buttons, and menus. Swipe or scroll outside the embed
+to navigate the feed.
 
 UI styling and responsive breakpoints live in `src/web/ui.html`; no frontend
 build step or new dependency is required. Rebuild the image to serve changes.
@@ -64,7 +62,7 @@ The homepage fetches 50 videos initially and appends the next 50 near the
 bottom. A Load more/Retry button also supports keyboard use and failed requests.
 Search runs over the full filtered library before pagination, including Unicode
 creator names. Changing search or filters resets the cursor; stale requests are
-aborted and ignored. Recommendations retain their bounded top-40 list. Player
+aborted and ignored. Player
 navigation fetches the next batch at the boundary and keeps its own queue when
 watched videos leave the grid. Thumbnails remain browser-lazy-loaded.
 
@@ -76,7 +74,7 @@ the legacy full-list contract. New sync arrivals appear on refresh. The UI batch
 size is the product constant `FEED_BATCH_SIZE` in `ui.html`.
 
 The creator name beneath playback links to the original video; there is no
-separate “Open on…” row. Star, watch-later and tag controls use consistent inline
+separate “Open on…” row. Star, watch-later and rating controls use consistent inline
 SVG icons, accessible labels and visible pressed states with touch-sized targets.
 
 ## Sync and playback reliability
@@ -215,11 +213,16 @@ unsummarized videos one at a time, starting with the most recent historical
 entries. It waits 30 seconds after sync finishes before starting backfill.
 An attempt already running can finish when a sync begins.
 
-The worker uses local Ollama with `qwen3.5:4b`. YouTube uses captions when
-the player exposes a readable track and falls back to the description.
-Douyin uses its post description. Items without usable source text are
-rechecked weekly. Model and retrieval failures back off before retrying.
-Long captions are sampled across the video.
+Use **Settings → AI summaries → Backfill summaries** to queue older videos
+and retry unavailable or failed summaries. The existing worker processes
+these after new videos and preserves saved summaries.
+
+The worker samples up to four frames at different points in each video and
+passes them to the local vision model in Ollama (`qwen3.5:4b`). The summary
+and AI tags describe visible content. Audio, captions, and post descriptions
+aren’t used for new summaries. If the browser can’t play the source video,
+the summary is marked unavailable. Existing summaries remain stored with
+their original source labels.
 
 Open **AI summary** in the player to see the summary, source, and AI labels.
 Click an AI label to filter the feed by that exact label. Feed search also
@@ -377,14 +380,15 @@ project's `.mcp.json`.
 | `GET /api/videos?watched=false&user=&platform=&label=&starred=` | List videos (JSON), filterable by watched state, creator, `platform` (`douyin`/`youtube`), `label` (one of `label_categories` in the response), and `starred=true`. Each video includes `interest_score` (1-5 or null), `labels` (array), and `starred` (bool) |
 | `POST /api/videos/{id}/watched` | Body `{"watched": true\|false}` |
 | `POST /api/videos/{id}/score` | Body `{"score": 1-5\|null}` — subjective, always user-set, never inferred |
-| `POST /api/videos/{id}/labels` | Body `{"labels": ["ai_tech", ...]}` — replaces the video’s saved labels |
+| `POST /api/videos/{id}/labels` | Disabled. Tags are generated automatically. |
 | `POST /api/videos/{id}/starred` | Body `{"starred": true\|false}` — plain bookmark flag, independent of watched/score, for a later review pass |
 | `POST /api/videos/{id}/watch_later` | Body `{"watch_later": true\|false}` — queue flag for long videos, independent of starred/score |
-| `GET /api/videos/recommended?limit=40` | Top `limit` unwatched videos ranked by `recommend_score` (blends interest_score, starred, watch_later, and label affinity) — see "Recommended Top 40" below |
+| `GET /api/videos/recommended` | Paused during data collection. |
 | `GET /api/creators?platform=` | Creators (name, avatar, unread/unwatched counts) for the sidebar, optionally filtered by platform |
 | `GET /api/play/{id}` | Proxies a **Douyin** video's actual playable stream (see below) — YouTube videos instead play via the official `youtube.com/embed/{id}` iframe, no proxying needed |
 | `POST /api/videos/{id}/refresh_play_url` | Re-fetches this one video's `play_url` even if already populated — for a 403 caused by an *expired* signed CDN URL, not a missing one (see gotcha below); `/api/backfill` only targets rows where `play_url` is empty |
-| `POST /api/videos/{id}/unfollow_creator` | Unfollows (Douyin) / unsubscribes (YouTube) from this video's creator — a real, hard-to-reverse action on the live account, see "Unfollowing/unsubscribing" below |
+| `POST /api/videos/{id}/unfollow_creator` | Starts an unfollow or unsubscribe job and returns `202` with a `job_id`. |
+| `GET /api/creator_removals/{job_id}` | Reports pending, completed, or failed status. Completed results include whether the platform change was confirmed. |
 
 ## Keyboard shortcuts (ui.html)
 
@@ -403,23 +407,23 @@ Player (open):
 - `1`–`5` — score the current video; the rating dialog shows five clickable stars followed by a single matching description (Not interesting / Fine / Great / Excellent / Unbelievable). Text fields retain normal number entry.
 - `Space` — pause/resume
 - `↑` — volume +10%, clamped at 100%
-- `↓` — next video; pauses and opens Rate & tag if the current video needs a rating or label. After filling both in, press `↓` again to continue.
+- `↓` — next video. If a score is missing, pauses playback and opens **Rate video**.
 - `←`/`→` — seek ±5s
-- `p` — pause and reveal native playback controls/timeline; `Space` resumes
+- `p` — pause playback; `Space` resumes
 - `f` — expand the video within the browser window by hiding the description; press again to restore it. No browser fullscreen is requested.
 - `Escape` / click outside / ✕ — close
 
 The player fills the browser window without requesting browser fullscreen.
 Plain title/channel text sits below the video, aligned to its left edge, with
 no panel background or border. Desktop descriptions are capped at 96px;
-long descriptions scroll without navigating videos. P pauses and uncovers native
-controls. Space resumes, including when the native video controls have focus.
+long descriptions scroll without navigating videos. P pauses playback from
+the app and Space resumes it. The YouTube embed handles keys when it has focus.
 The separate custom progress bar has been removed.
 
 While the player is open, an early window-capture handler owns unmodified Space
 on keydown, keypress and keyup, so document-level speed-controller extensions
 cannot toggle playback a second time. Text inputs and modified shortcuts keep
-their normal behavior; the tagging dialog still uses Space to select tags.
+their normal behavior; Space activates the focused control in the rating dialog.
 The rail includes a clickable Play / pause button as a fallback. A webpage
 cannot override an extension that has already stopped the event in an earlier
 window-capture listener, or intercept keys inside a cross-origin YouTube frame.
@@ -427,11 +431,11 @@ Those cases may require changing the extension's Space shortcut.
 Offline conflict checks: `python3 tests/keyboard_conflict_browser.py` uses
 simulated extension handlers, not the user's browser profile.
 
-In Rate & tag, h/l moves between tag chips and j/k moves between wrapped rows. Space toggles the focused tag; 1–5 selects a score. Enter or **Save & next** waits for the rating and tags to save before advancing (both a score and at least one tag are required). Failed saves keep the dialog open for retry. Typed custom tags are committed with Enter or when leaving the input; Escape cancels the new tag. New tags are immediately added to the chip set and filter and are recovered from saved video labels on reload. The dialog has no Unlist action; the YouTube channel action reads **Unsubscribe channel**.
+In **Rate video**, click a star or press **1–5** to score the video. Press **Enter** or choose **Save & next** to save the score before advancing. Failed saves keep the dialog open for retry. AI tags appear below the video and in the rating dialog when available.
 
-Offline browser verification: `python3 tests/tagging_browser.py` for tagging and `python3 tests/playback_browser.py` for window sizing and pause/resume (requires Python Playwright and its Chromium browser; all requests use synthetic fixtures).
+Offline browser verification: `python3 tests/tagging_browser.py` for ratings and automatic tags and `python3 tests/playback_browser.py` for window sizing and pause/resume (requires Python Playwright and its Chromium browser; all requests use synthetic fixtures).
 
-Playback ends without looping and opens Rate & tag for the current video on both platforms. Text fields keep their normal keyboard behavior.
+Playback ends without looping and opens **Rate video** for the current video on both platforms. Text fields keep their normal keyboard behavior.
 
 Playback defaults to 1.75x speed (`DEFAULT_PLAYBACK_RATE` in `ui.html`) —
 set directly via `playerVideo.playbackRate` for Douyin's native `<video>`,
@@ -510,12 +514,15 @@ unscored video's star row looked like it wasn't rendering at all. Fixed by
 matching the visible-but-secondary treatment already used for `.user`/
 `.date` elsewhere (`var(--text-dim)`).
 
-## Interest labels and scores
+## Rating data collection
 
-Use **Rate & tag** in the player to save labels and a 1–5 interest score.
-The **+** chip adds a label. Saved labels appear in the tag suggestions and
-feed filter. Existing labels remain available after upgrading. Ollama
-generates a separate set of AI labels for the summary and AI-label filter.
+MyFollows saves each 1–5 interest score on the video and stores the Ollama-generated
+tags with its summary. This gives the future recommendation model rated videos
+to learn from. Earlier manual labels are retained in the database. The feed
+remains chronological during data collection.
+When a YouTube embed reports a playback error, **Skip** advances without a
+rating. The `recommendation_feedback` database view includes scored videos
+and their generated tags, with playback skips excluded.
 
 ## Starring videos for later review (added 2026-07-29)
 
@@ -534,13 +541,10 @@ out of the default unwatched-only view.
 
 ## Unfollowing/unsubscribing from the player dialog (added 2026-07-29)
 
-An `Unfollow` (Douyin) / `Unsubscribe` (YouTube) button sits under the
-title in the player dialog (`#playerUnfollowBtn`). Unlike every other
-marking feature in this doc, **this performs a real action on your actual
-live Douyin/YouTube account** — not a local DB change — so the UI confirms
-via a native `confirm()` dialog before firing the request, and the button
-shows `Working…` while the Playwright automation runs (several seconds,
-same order of magnitude as a login/sync).
+Choose **Unfollow channel** or **Unsubscribe channel** in the rating dialog,
+then confirm. The task runs on the server while you browse. MyFollows
+removes the channel and its videos locally after the platform attempt and
+reports whether the platform change was confirmed.
 
 **We don't store a stable per-creator profile ID.** Douyin's follow
 sidebar (`_scrape_creators`) and YouTube's subscriptions feed
@@ -551,10 +555,7 @@ creator's profile. Both `_unfollow_douyin_creator` (douyin.py) and
 from the specific video you're watching: Douyin visits the video's own
 page and reads `author.sec_uid` out of the intercepted `aweme/detail`
 response (same technique as `_refetch_play_url`); YouTube opens the
-video's watch page and follows its channel link. On success, the creator's
-row is deleted from the local `creators` table (so they drop out of the
-sidebar immediately) — already-synced videos from them are left alone,
-since unfollowing undoes the *relationship*, not video history.
+video's watch page and follows its channel link.
 
 **Both are UNVERIFIED against a live logged-in session as of 2026-07-29** —
 written from typical/documented DOM patterns, not confirmed against
@@ -568,37 +569,6 @@ check: inspect a real followed-creator profile / subscribed-channel page
 with devtools and update `DOUYIN_FOLLOWED_BUTTON_SELECTOR`/
 `DOUYIN_UNFOLLOW_CONFIRM_SELECTOR` in `douyin.py` or `CHANNEL_LINK_SELECTOR`/
 `SUBSCRIBE_BUTTON_SELECTOR`/`UNSUBSCRIBE_CONFIRM_SELECTOR` in `youtube.py`.
-
-## Recommended Top 40 (added 2026-08-10)
-
-For when the unwatched pile grows past what's actually browsable: a
-**🎯 Recommended** button in the header (`#recommendedBtn`, next to "Watch
-later only") switches the grid from the normal filtered list to the top 40
-unwatched videos by a computed `recommend_score`, via `GET
-/api/videos/recommended?limit=40` (`api_recommended` in `server.py`). While
-active, the other filter controls are disabled (`setRecommendedMode` in
-`ui.html`) since the recommended pool ignores them — it's always drawn from
-unwatched videos from listed creators. Picking a creator from the sidebar exits
-recommended mode automatically (`selectCreator`), since a single-creator
-filter doesn't compose with a cross-feed ranking.
-
-The score deliberately reuses the existing marking dimensions instead of
-calling out to any model — per-video:
-```
-own interest_score * 2         (explicit, if this specific video was pre-scored)
-+ 3 if starred                 (explicit "come back to this")
-+ 2 if watch_later             (explicit "queued")
-+ avg(interest_score) of other already-scored videos sharing a label
-```
-The label-affinity term is the only thing that generalizes past ratings to
-videos that were never individually scored — it's computed once per request
-over every row with a non-null `interest_score` (regardless of watched
-state), then averaged per label. Ties — including the common cold-start
-case where nothing has been marked yet, so every video scores 0 — fall back
-to `published_at` desc, so the feature still does something useful (surface
-the newest 40) before any marking has happened. Same JSON video shape as
-`GET /api/videos` (plus `recommend_score`), so it reuses `card()`/
-`openPlayer()`/keyboard shortcuts in `ui.html` unchanged.
 
 ## How the feed sync actually works (read before touching `douyin.py`)
 
@@ -696,7 +666,7 @@ cards that appear (title, channel, video id, thumbnail, relative time text).
   card doesn't reliably expose a per-channel avatar image the way Douyin's
   follow sidebar does, so YouTube creator rows just have no avatar (the UI
   hides the broken-image icon via `onerror`).
-- **YouTube errors 101/150 mean embedding is disallowed.** On narrow screens (up to 860px), an Open in YouTube button is always present below the media for YouTube videos, even when the iframe sends no error event. Wide screens keep embedded playback without that extra footer button. The fallback also provides the link and hides Retry for these errors. The user returns manually to MyFollows to rate/tag; external playback completion cannot be observed by this app. Other errors retain Retry.
+- **YouTube errors 101/150 mean embedding is disallowed.** On narrow screens (up to 860px), an Open in YouTube button is always present below the media for YouTube videos, even when the iframe sends no error event. Wide screens keep embedded playback without that extra footer button. The fallback also provides the link and hides Retry for these errors. The user returns manually to MyFollows to rate the video; external playback completion cannot be observed by this app. Other errors retain Retry.
 
 - **YouTube iframe silence is not evidence of bot blocking.** Playback may
   work while no state messages arrive. `armYtFallbackTimer` only adds a

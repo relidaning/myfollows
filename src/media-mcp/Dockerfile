@@ -7,5 +7,5 @@ COPY src/media-mcp/requirements.txt src/media-mcp/requirements.txt
 RUN python -m pip install --no-cache-dir -r src/media-mcp/requirements.txt
 COPY config.toml ./
 COPY src/web/common.py src/web/runtime.py src/web/
-COPY src/media-mcp/mcp_server.py src/media-mcp/douyin.py src/media-mcp/youtube.py src/media-mcp/
+COPY src/media-mcp/mcp_server.py src/media-mcp/douyin.py src/media-mcp/youtube.py src/media-mcp/video_frames.py src/media-mcp/
 CMD ["python", "src/media-mcp/mcp_server.py"]

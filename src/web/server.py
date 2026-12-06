@@ -1,5 +1,6 @@
 """MyFollows web UI, REST API, and scheduled sync."""
 
+import asyncio
 import base64
 import binascii
 import datetime
@@ -9,6 +10,7 @@ import logging
 import os
 import threading
 import time
+import uuid
 from typing import Optional
 
 import httpx
@@ -16,6 +18,7 @@ import uvicorn
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
+from starlette.background import BackgroundTask
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.requests import Request
@@ -31,6 +34,10 @@ _log = logging.getLogger(__name__)
 UI_HTML_PATH = os.path.join(os.path.dirname(__file__), "ui.html")
 PWA_DIR = os.path.join(os.path.dirname(__file__), "pwa")
 routes = [Mount("/pwa", app=StaticFiles(directory=PWA_DIR))]
+_HAS_SUMMARY_SQL = (
+    "EXISTS (SELECT 1 FROM video_summaries AS s "
+    "WHERE s.video_id = v.id AND s.status = 'ready' AND s.summary <> '')"
+)
 
 
 def route(path, methods):
@@ -151,7 +158,13 @@ async def api_refresh_play_url(request: Request) -> Response:
     expired, not because play_url was never captured (see
     _refresh_play_url's docstring)."""
     video_id = request.path_params["video_id"]
-    return JSONResponse(await call_tool("douyin_refresh_play_url", video_id=video_id))
+    try:
+        async with asyncio.timeout(30):
+            result = await call_tool("douyin_refresh_play_url", video_id=video_id)
+    except TimeoutError:
+        _log.warning("Douyin playback link refresh timed out")
+        return JSONResponse({"error": "Douyin took too long to refresh the link."}, status_code=504)
+    return JSONResponse(result)
 
 
 @route("/api/youtube/status", methods=["GET"])
@@ -226,7 +239,8 @@ async def api_videos(request: Request) -> Response:
     # unlisted is a creator-level flag (see /api/creators/unlist), not a
     # videos column, so it isn't in _VIDEO_COLUMNS.
     query = (
-        f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, COALESCE(cr.unlisted, 0) "
+        f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, "
+        f"COALESCE(cr.unlisted, 0), {_HAS_SUMMARY_SQL} "
         "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user"
     )
     conditions = []
@@ -292,12 +306,13 @@ async def api_videos(request: Request) -> Response:
     ]
     conn.close()
 
-    videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted"], row)) for row in rows]
+    videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted", "has_summary"], row)) for row in rows]
     for v in videos:
         v["watched"] = bool(v["watched"])
         v["starred"] = bool(v["starred"])
         v["watch_later"] = bool(v["watch_later"])
         v["unlisted"] = bool(v["unlisted"])
+        v["has_summary"] = bool(v["has_summary"])
         v["labels"] = v["labels"].split(",") if v["labels"] else []
 
     label_categories = sorted({label for group in label_groups for label in group.split(",") if label})
@@ -313,61 +328,22 @@ async def api_videos(request: Request) -> Response:
 
 @route("/api/videos/recommended", methods=["GET"])
 async def api_recommended(request: Request) -> Response:
-    """Ranks unwatched, non-filtered, non-unlisted videos and returns the
-    top `limit` (default 40) — a way to cut an overwhelming backlog down to
-    a manageable slice using signals already in the DB instead of adding a
-    new ML/LLM dependency. Score per video is:
-      own interest_score * 2   (explicit, if this particular video was pre-scored)
-    + 3 if starred            (explicit "come back to this")
-    + 2 if watch_later        (explicit "queued")
-    + avg interest_score of OTHER already-scored videos sharing a label
-      (the only signal that generalizes past ratings to unscored videos)
-    Ties (including the common all-zero case, e.g. a fresh DB with nothing
-    marked yet) fall back to published_at desc, so the feature still does
-    something useful — surface the newest 40 — before any marking has
-    happened. See README's "Recommended Top 40" section for the rationale."""
-    limit = int(request.query_params.get("limit", 40))
+    return JSONResponse({"error": "Recommendations are paused during data collection."}, status_code=403)
 
+
+@route("/api/videos/{video_id}/skip_playback", methods=["POST"])
+async def api_skip_playback(request: Request) -> Response:
+    """Exclude a playback skip from recommendation feedback without changing its rating."""
+    video_id = request.path_params["video_id"]
     conn = _db()
-    rows = conn.execute(
-        f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, COALESCE(cr.unlisted, 0) "
-        "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user "
-        "WHERE v.watched = 0 AND COALESCE(cr.unlisted, 0) = 0"
-    ).fetchall()
-    scored_rows = conn.execute(
-        "SELECT labels, interest_score FROM videos WHERE interest_score IS NOT NULL"
-    ).fetchall()
-    conn.close()
-
-    label_totals: dict[str, list[int]] = {}
-    for labels_str, score in scored_rows:
-        for label in (labels_str or "").split(","):
-            if label:
-                label_totals.setdefault(label, []).append(score)
-    label_affinity = {label: sum(scores) / len(scores) for label, scores in label_totals.items()}
-
-    videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted"], row)) for row in rows]
-    for v in videos:
-        v["watched"] = bool(v["watched"])
-        v["starred"] = bool(v["starred"])
-        v["watch_later"] = bool(v["watch_later"])
-        v["unlisted"] = bool(v["unlisted"])
-        v["labels"] = v["labels"].split(",") if v["labels"] else []
-
-        rec_score = 0.0
-        if v["interest_score"]:
-            rec_score += v["interest_score"] * 2
-        if v["starred"]:
-            rec_score += 3
-        if v["watch_later"]:
-            rec_score += 2
-        affinities = [label_affinity[label] for label in v["labels"] if label in label_affinity]
-        if affinities:
-            rec_score += sum(affinities) / len(affinities)
-        v["recommend_score"] = round(rec_score, 2)
-
-    videos.sort(key=lambda v: (v["recommend_score"], v["published_at"] or ""), reverse=True)
-    return _json_gz(request, {"videos": videos[:limit]})
+    try:
+        with conn:
+            updated = conn.execute("UPDATE videos SET playback_skipped = 1 WHERE id = ?", (video_id,))
+            if not updated.rowcount:
+                return JSONResponse({"error": "Unknown video."}, status_code=404)
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
 
 
 @route("/api/videos/{video_id}/watched", methods=["POST"])
@@ -434,54 +410,62 @@ async def api_set_score(request: Request) -> Response:
 
 @route("/api/videos/{video_id}/labels", methods=["POST"])
 async def api_set_labels(request: Request) -> Response:
-    """Body {"labels": ["ai_tech", "programming"]} — manual override of the
-    saved labels (replaces them entirely)."""
-    video_id = request.path_params["video_id"]
-    body = await request.json()
-    labels = body.get("labels", [])
-    conn = _db()
-    conn.execute("UPDATE videos SET labels = ? WHERE id = ?", (",".join(labels), video_id))
-    conn.commit()
-    conn.close()
-    return JSONResponse({"ok": True})
+    return JSONResponse({"error": "Video tags are generated automatically."}, status_code=403)
+
+
+_creator_removals: dict[str, dict] = {}
+
+
+async def _remove_creator(job_id: str, video_id: str, platform: str, creator: str) -> None:
+    job = _creator_removals[job_id]
+    try:
+        tool = "youtube_unsubscribe" if platform == "youtube" else "douyin_unfollow_creator"
+        try:
+            result = await call_tool(tool, video_id=video_id)
+        except ToolUnavailable as exc:
+            result = {"error": str(exc)}
+
+        deleted = common.block_creator(platform, creator)
+        job.update(status="done", live_unfollowed=bool(result.get("ok")),
+                   live_error=result.get("error"), videos_deleted=deleted)
+        _log.info("Creator removal finished on %s (live_confirmed=%s)", platform, job["live_unfollowed"])
+    except Exception:
+        _log.exception("Creator removal failed on %s", platform)
+        job.update(status="failed", error="Could not complete the removal. Check your platform account before retrying.")
+    finally:
+        asyncio.get_running_loop().call_later(600, _creator_removals.pop, job_id, None)
 
 
 @route("/api/videos/{video_id}/unfollow_creator", methods=["POST"])
 async def api_unfollow_creator(request: Request) -> Response:
-    """Unfollows/unsubscribes from this video's creator on their actual
-    platform, then always purges them locally — deletes the `creators` row
-    and every one of their videos, and records them in `blocked_creators` so
-    a later sync can't bring them back (see block_creator's docstring).
-
-    The local purge happens even if the live platform action fails/can't be
-    verified (both Douyin's and YouTube's unfollow automation are fragile —
-    selector drift is a known, recurring risk here), because the user-facing
-    requirement is "this creator disappears from the app," not "the app's
-    best-effort click on a third-party page succeeded." `live_unfollowed`
-    tells the caller whether the real account-level action is confirmed, so
-    the UI can warn that manual cleanup on the actual platform may still be
-    needed."""
+    """Queue account-level removal followed by the local purge."""
     video_id = request.path_params["video_id"]
     conn = _db()
     row = conn.execute("SELECT platform, user FROM videos WHERE id = ?", (video_id,)).fetchone()
     conn.close()
     if not row:
-        return JSONResponse({"ok": False, "error": "Unknown video"}, status_code=404)
+        return JSONResponse({"error": "Unknown video"}, status_code=404)
     platform, creator = row
 
-    tool = "youtube_unsubscribe" if platform == "youtube" else "douyin_unfollow_creator"
-    try:
-        result = await call_tool(tool, video_id=video_id)
-    except ToolUnavailable as exc:
-        result = {"error": str(exc)}
+    for job_id, job in _creator_removals.items():
+        if job["status"] == "pending" and job["creator"] == row:
+            return JSONResponse({"job_id": job_id}, status_code=202)
 
-    deleted = common.block_creator(platform, creator)
-    return JSONResponse({
-        "ok": True,
-        "live_unfollowed": bool(result.get("ok")),
-        "live_error": result.get("error"),
-        "videos_deleted": deleted,
-    })
+    job_id = uuid.uuid4().hex
+    _creator_removals[job_id] = {"status": "pending", "creator": row}
+    return JSONResponse(
+        {"job_id": job_id}, status_code=202,
+        background=BackgroundTask(_remove_creator, job_id, video_id, platform, creator),
+    )
+
+
+@route("/api/creator_removals/{job_id}", methods=["GET"])
+async def api_creator_removal_status(request: Request) -> Response:
+    job = _creator_removals.get(request.path_params["job_id"])
+    if job is None:
+        return JSONResponse({"error": "Removal status is unavailable."}, status_code=404)
+    return JSONResponse({key: value for key, value in job.items() if key != "creator"},
+                        headers={"Cache-Control": "no-store"})
 
 
 @route("/api/creators/unlist", methods=["POST"])
@@ -745,6 +729,13 @@ def _scheduled_sync_loop() -> None:
 @route("/api/videos/{video_id}/summary", methods=["GET"])
 async def api_summary(request: Request) -> Response:
     return JSONResponse(summaries.get_summary(request.path_params["video_id"]))
+
+
+@route("/api/summaries/backfill", methods=["POST"])
+async def api_summary_backfill(request: Request) -> Response:
+    if not runtime.SUMMARY_ENABLED:
+        return JSONResponse({"error": "AI summaries are disabled."}, status_code=409)
+    return JSONResponse({"queued": summaries.queue_backfill()}, status_code=202)
 
 
 @route("/health", methods=["GET"])

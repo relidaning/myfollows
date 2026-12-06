@@ -466,8 +466,9 @@ async def _run_sync(limit: int) -> dict:
     return result
 
 
-# Longest wait for a video page's aweme/detail call after domcontentloaded.
+# Pace bulk backfill separately from interactive playback recovery.
 REFETCH_WAIT_MS = 2500
+PLAYBACK_DETAIL_TIMEOUT_SECONDS = 8
 
 
 async def _refetch_play_url(page, video_id: str, wait_full: bool = False) -> bool:
@@ -480,54 +481,58 @@ async def _refetch_play_url(page, video_id: str, wait_full: bool = False) -> boo
 
     wait_full=True always waits REFETCH_WAIT_MS on the page, which keeps
     the backfill loop's one-page-every-few-seconds pace towards Douyin."""
-    detail = {}
+    play_url = ""
+    cover_url = ""
     got_detail = asyncio.Event()
 
-    async def on_response(resp, _store=detail):
-        if "aweme/detail" in resp.url:
-            try:
-                _store["body"] = await resp.json()
-            except Exception:
-                pass
+    async def on_response(resp):
+        nonlocal play_url, cover_url
+        if "aweme/detail" not in resp.url or got_detail.is_set():
+            return
+        try:
+            body = await resp.json()
+        except Exception:
+            return
+        aweme = (body or {}).get("aweme_detail") or {}
+        if str(aweme.get("aweme_id")) != video_id:
+            return
+        video = aweme.get("video") or {}
+        address = video.get("play_addr_h264") or video.get("play_addr") or {}
+        urls = address.get("url_list") or []
+        if urls and not got_detail.is_set():
+            play_url = urls[0]
+            covers = (video.get("cover") or {}).get("url_list") or []
+            cover_url = covers[0] if covers else ""
             got_detail.set()
 
     page.on("response", on_response)
     try:
-        await page.goto(
-            f"https://www.douyin.com/video/{video_id}",
-            wait_until="domcontentloaded",
-            timeout=20000,
-        )
+        try:
+            await page.goto(
+                f"https://www.douyin.com/video/{video_id}",
+                wait_until="domcontentloaded",
+                timeout=20000 if wait_full else 15000,
+            )
+        except PlaywrightTimeoutError:
+            pass
         if wait_full:
             await page.wait_for_timeout(REFETCH_WAIT_MS)
         else:
-            # Stop as soon as the detail response has been read instead of
-            # always sitting out the full wait — this is what the player's
-            # "Refresh link" button waits on.
             try:
-                await asyncio.wait_for(got_detail.wait(), REFETCH_WAIT_MS / 1000)
+                await asyncio.wait_for(got_detail.wait(), PLAYBACK_DETAIL_TIMEOUT_SECONDS)
             except asyncio.TimeoutError:
                 pass
-    except PlaywrightTimeoutError:
-        pass
     finally:
         page.remove_listener("response", on_response)
 
-    body = detail.get("body")
-    aweme = (body or {}).get("aweme_detail") if body else None
-    if not aweme:
-        return False
-    video_obj = aweme.get("video") or {}
-    play_list = (video_obj.get("play_addr_h264") or video_obj.get("play_addr") or {}).get("url_list") or []
-    cover_list = (video_obj.get("cover") or {}).get("url_list") or []
-    if not play_list:
+    if not play_url:
         return False
     conn = _db()
     conn.execute(
         "UPDATE videos SET play_url = ?, "
         "thumbnail_url = COALESCE(NULLIF(thumbnail_url, ''), ?) "
         "WHERE id = ?",
-        (play_list[0], cover_list[0] if cover_list else "", video_id),
+        (play_url, cover_url, video_id),
     )
     conn.commit()
     conn.close()

@@ -38,6 +38,7 @@ from playwright.async_api import Page, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 import common
+from video_frames import capture_frames
 
 _log = logging.getLogger(__name__)
 
@@ -507,6 +508,31 @@ async def _is_subscribed(page, handle: str) -> bool:
     return await page.locator(f"a[href*='{handle}']").first.count() > 0
 
 
+async def video_frames(video_id: str) -> dict:
+    """Sample frames when the YouTube watch page exposes the requested video."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return {}
+    async with _headless_lock:
+        ctx = await _get_headless_context(fresh=False)
+        page = await ctx.new_page()
+        try:
+            response = await page.goto(f"https://www.youtube.com/watch?v={video_id}",
+                                       wait_until="domcontentloaded", timeout=15000)
+            if response is None or not response.ok:
+                return {}
+            try:
+                await page.wait_for_function("""id => {
+                    const player = document.querySelector('#movie_player');
+                    return player?.getVideoData?.()?.video_id === id &&
+                           !player.classList.contains('ad-showing');
+                }""", arg=video_id, timeout=8000)
+            except PlaywrightTimeoutError:
+                return {}
+            return {"images": await capture_frames(page, "#movie_player:not(.ad-showing) video.html5-main-video")}
+        finally:
+            await page.close()
+
+
 async def video_text(video_id: str) -> dict:
     """Read the description and any caption track exposed by the YouTube player."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
@@ -517,10 +543,15 @@ async def video_text(video_id: str) -> dict:
         try:
             await page.goto(f"https://www.youtube.com/watch?v={video_id}",
                             wait_until="domcontentloaded", timeout=20000)
-            return await page.evaluate("""async (id) => {
-                const response = document.querySelector('#movie_player')?.getPlayerResponse?.()
-                    ?? window.ytInitialPlayerResponse;
-                if (response?.videoDetails?.videoId !== id) return {};
+            try:
+                player = await page.wait_for_function("""(id) => [
+                    document.querySelector('#movie_player')?.getPlayerResponse?.(),
+                    window.ytInitialPlayerResponse,
+                ].find(response => response?.videoDetails?.videoId === id)""",
+                    arg=video_id, timeout=8000)
+            except PlaywrightTimeoutError:
+                return {}
+            return await player.evaluate("""async (response) => {
                 const description = response.videoDetails.shortDescription?.slice(0, 5000) || '';
                 const tracks = response.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
                 const track = tracks.find(t => t.kind !== 'asr') || tracks[0];
@@ -540,7 +571,7 @@ async def video_text(video_id: str) -> dict:
                     }
                 }
                 return {description};
-            }""", video_id)
+            }""")
         finally:
             await page.close()
 

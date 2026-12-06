@@ -18,4 +18,4 @@ summary_enabled = 1
 summary_idle_seconds = 30
 summary_timeout_seconds = 120
 summary_model = "qwen3.5:4b"
-ollama_url = "http://127.0.0.1:11434"
+ollama_url = "http://127.0.0.1:9401"

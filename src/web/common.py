@@ -125,7 +125,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             interest_score INTEGER,
             labels TEXT,
             starred INTEGER NOT NULL DEFAULT 0,
-            watch_later INTEGER NOT NULL DEFAULT 0
+            watch_later INTEGER NOT NULL DEFAULT 0,
+            playback_skipped INTEGER NOT NULL DEFAULT 0
         )
         """
     )
@@ -199,6 +200,17 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE videos ADD COLUMN starred INTEGER NOT NULL DEFAULT 0")
     if "watch_later" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN watch_later INTEGER NOT NULL DEFAULT 0")
+
+    if "playback_skipped" not in video_cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN playback_skipped INTEGER NOT NULL DEFAULT 0")
+    conn.execute("""
+        CREATE VIEW IF NOT EXISTS recommendation_feedback AS
+        SELECT v.id AS video_id, v.platform, v.user AS creator, v.interest_score,
+               COALESCE(s.tags, '[]') AS tags
+        FROM videos AS v
+        LEFT JOIN video_summaries AS s ON s.video_id = v.id AND s.status = 'ready'
+        WHERE v.playback_skipped = 0 AND v.interest_score IS NOT NULL
+    """)
 
     creator_info = list(conn.execute("PRAGMA table_info(creators)"))
     creator_cols = {row[1] for row in creator_info}

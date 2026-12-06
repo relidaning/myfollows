@@ -26,7 +26,7 @@ class FeedPaginationTests(unittest.TestCase):
         definitions = [f'{c} INTEGER' if c in ('watched', 'starred', 'watch_later', 'interest_score') else f'{c} TEXT'
                        for c in self.columns]
         self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) + ')')
-        self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT)')
+        self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT, summary TEXT)')
         self.conn.execute('CREATE TABLE creators (platform TEXT, name TEXT, unlisted INTEGER)')
         for i in range(123):
             self.conn.execute('INSERT INTO videos (id, platform, title, user, published_at, watched, starred, watch_later, labels) '
@@ -35,20 +35,41 @@ class FeedPaginationTests(unittest.TestCase):
                                'Alpha' if i % 3 else 'Beta', None if i < 3 else '2026-11-16T12:00:00',
                                i % 2, i % 2, 'ai_tech' if i % 2 else 'english'))
         tree = ast.parse((ROOT / 'src/web/server.py').read_text())
-        route = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'api_videos')
-        route.decorator_list = []
+        summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
+                           and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
+        routes = [n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
+                  and n.name in {'api_videos', 'api_recommended', 'api_set_labels'}]
+        for route in routes:
+            route.decorator_list = []
         scope = dict(Request=object, Response=object, base64=base64, binascii=binascii, json=json,
                      _VIDEO_COLUMNS=self.columns,
                      _db=lambda: self.conn, _json_gz=lambda request, payload: payload,
                      JSONResponse=lambda payload, status_code=200: SimpleNamespace(payload=payload, status_code=status_code))
-        exec(compile(ast.Module(body=[route], type_ignores=[]), '<feed-test>', 'exec'), scope)
+        exec(compile(ast.Module(body=[summary_sql, *routes], type_ignores=[]), '<feed-test>', 'exec'), scope)
         self.route = scope['api_videos']
+        self.recommended_route = scope['api_recommended']
+        self.label_route = scope['api_set_labels']
 
     def tearDown(self):
         sqlite3.Connection.close(self.conn)
 
     def page(self, **params):
         return asyncio.run(self.route(SimpleNamespace(query_params=params)))
+
+    def test_summary_marker_requires_ready_text(self):
+        self.conn.executemany(
+            'INSERT INTO video_summaries (video_id, status, summary) VALUES (?, ?, ?)',
+            [('000', 'ready', 'A saved summary'), ('002', 'ready', ''), ('004', 'pending', 'Draft')],
+        )
+        markers = {video['id']: video['has_summary'] for video in self.page()['videos']}
+        self.assertIs(markers['000'], True)
+        for video_id in ('002', '004', '006'):
+            self.assertIs(markers[video_id], False)
+
+    def test_recommendations_and_manual_tag_writes_are_disabled(self):
+        self.assertEqual(asyncio.run(self.recommended_route(None)).status_code, 403)
+        self.assertEqual(asyncio.run(self.label_route(None)).status_code, 403)
+        self.assertEqual(self.conn.execute("SELECT labels FROM videos WHERE id='000'").fetchone()[0], 'english')
 
     def test_batches_ties_null_dates_and_end(self):
         pages = []
@@ -81,7 +102,7 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertEqual([v['id'] for v in self.page(limit='50', q='%_')['videos']], ['000'])
 
     def test_search_matches_suggested_tags(self):
-        self.conn.execute("INSERT INTO video_summaries VALUES (?, ?, ?)",
+        self.conn.execute("INSERT INTO video_summaries (video_id, status, tags) VALUES (?, ?, ?)",
                           ('000', 'ready', json.dumps(['LoRA'])))
         self.assertEqual([v['id'] for v in self.page(limit='50', q='lora')['videos']], ['000'])
         self.assertEqual([v['id'] for v in self.page(limit='50', ai_label='lora')['videos']], ['000'])

@@ -1,5 +1,6 @@
 """Offline simulation of extension keyboard conflicts; uses synthetic data."""
 import json
+import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
@@ -8,7 +9,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def main():
     with sync_playwright() as playwright:
-        browser = playwright.chromium.launch()
+        browser = playwright.chromium.launch(executable_path=os.getenv("PLAYWRIGHT_CHROMIUM_EXECUTABLE"))
         page = browser.new_page(viewport={"width": 1440, "height": 900})
         page.add_init_script("""(() => {
             window.extensionCalls = [];
@@ -59,29 +60,28 @@ def main():
         assert page.evaluate("commands.filter(c => c === 'playVideo' || c === 'pauseVideo')") == ["playVideo", "pauseVideo"]
         assert page.evaluate("extensionCalls") == []
 
-        # Tagging still owns Space, rather than toggling video playback.
-        page.evaluate("() => {rememberLabelCategories(['frontend']);renderPlayerMark(currentVideo);openSheet();}")
-        page.wait_for_function("document.activeElement?.dataset.label === 'frontend'")
+        # The rating dialog assigns Space to its focused star.
+        page.evaluate("openSheet()")
+        page.wait_for_function("document.activeElement?.dataset.score === '1'")
         page.keyboard.press("Space")
-        assert page.locator('#playerLabels [data-label="frontend"]').get_attribute("aria-pressed") == "true"
+        assert page.locator('#playerStars [data-score="1"]').get_attribute("aria-pressed") == "true"
         assert page.evaluate("commands.filter(c => c === 'playVideo' || c === 'pauseVideo')") == ["playVideo", "pauseVideo"]
+        page.keyboard.press("Escape")
 
         # The app lets editable fields receive spaces normally.
-        page.locator("#labelAddBtn").click()
+        page.locator("#searchBox").focus()
         before = page.evaluate("extensionCalls.length")
         page.keyboard.press("Space")
         assert page.evaluate("extensionCalls.length") > before
-        page.keyboard.press("Escape")
-        page.evaluate("closeSheet()")
 
-        # If an extension captured Space before the page, a pointer button
-        # remains usable; do not pretend the page can defeat that extension.
+        # A star still works by pointer when an extension captures Space first.
         page.evaluate("() => {extensionOnWindow=true;ytPlaying=false;commands=[];}")
         page.keyboard.press("Space")
         assert page.evaluate("commands.filter(c => c === 'playVideo' || c === 'pauseVideo')") == []
-        page.locator("#playerPauseToggle").click()
-        assert page.evaluate("commands.filter(c => c === 'playVideo' || c === 'pauseVideo')") == ["playVideo"]
-        print("Keyboard conflicts: early document and late window handlers, repeats, tagging and click fallback passed")
+        page.evaluate("openSheet()")
+        page.locator('#playerStars [data-score="4"]').click()
+        assert page.evaluate("currentVideo.interest_score") == 4
+        print("Keyboard conflicts: early document and late window handlers, repeats, rating and click fallback passed")
         browser.close()
 
 

@@ -20,6 +20,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     if (event.key !== ' ' && event.code !== 'Space') return;
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     if (!document.getElementById('playerOverlay')?.classList.contains('show')) return;
+    if (document.getElementById('playerUnfollowDialog')?.open || event.target?.closest?.('#playerFallback button')) return;
     if (typeof window.myfollowsKeydown !== 'function') return;
     const isEditing = node => node &&
       (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable);
@@ -53,7 +54,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   /* Applied while the creator drawer or the player is open, so a touch
      scroll gesture that starts over the drawer/sheet/player can't leak
      through to the grid page underneath — confirmed 2026-08-07 this was
-     happening: scrolling inside the rate/tag sheet scrolled the grid behind
+     happening: scrolling inside the rating sheet scrolled the grid behind
      it instead. Plain `overflow:hidden` on body is unreliable on iOS
      Safari (it still rubber-bands); pinning body to `position:fixed` at its
      current scroll offset (set via JS, see lockBodyScroll) is the standard
@@ -99,7 +100,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   }
   button.primary:hover { background: #fff; }
   button:disabled { opacity: 0.5; cursor: default; transform: none; }
-  #recommendedBtn.active { background: var(--cyan); border-color: var(--cyan); color: #0b0b0d; font-weight: 600; }
   label.check {
     display: flex; align-items: center; gap: 6px;
     font-size: 13px; color: var(--text-dim);
@@ -213,37 +213,18 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   }
   .watch-toggle:hover { border-color: var(--cyan); color: var(--cyan); }
   .card.watched .watch-toggle { color: var(--text-dim); }
+  .summary-badge {
+    padding: 3px 6px; border-radius: 5px; border: 1px solid var(--line);
+    color: var(--cyan); font-size: 10.5px; font-weight: 600;
+  }
 
-  .labels-row {
-    /* display was missing entirely here — .labels-row was never actually a
-       flex container, so flex-wrap/justify-content/gap were all no-ops;
-       chips just wrapped as normal inline content (left-to-right), which
-       happened to look identical to flex-start so it went unnoticed until
-       the player's label row (then #playerMark, now #playerSheet) had a
-       centering override applied and nothing moved. Confirmed 2026-07-29. */
-    display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 6px;
+  .ai-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+  .ai-tags:empty { display: none; }
+  .ai-tag {
+    padding: 3px 8px; border: 1px solid var(--line); border-radius: 12px;
+    color: var(--text); font-size: 12px;
   }
-  .label-chip {
-    font-size: 13px; font-weight: 600; padding: 5px 11px; border-radius: 6px; cursor: pointer;
-    background: #201f26; border: 1px solid var(--line); color: var(--text);
-    /* Without these, a chip shrinks below its text's natural width once the
-       row runs low on space (flex-shrink defaults to 1) and wraps its OWN
-       text across two lines instead of the whole chip wrapping to the next
-       row — confirmed 2026-07-29, "english learning" was splitting into
-       "english" / "learning" on separate lines instead of staying one pill. */
-    white-space: nowrap; flex-shrink: 0;
-  }
-  .label-chip:hover { border-color: var(--cyan); color: var(--cyan); }
-  .label-chip.active { background: var(--cyan); border-color: var(--cyan); color: #0b0b0d; }
-  .label-chip.label-add { font-weight: 700; color: var(--text-dim); }
-  .label-chip.label-add:hover { border-color: var(--cyan); color: var(--cyan); }
-
-  .label-add-input {
-    font-size: 13px; padding: 5px 11px; border-radius: 6px; width: 140px;
-    background: #201f26; border: 1px solid var(--cyan); color: var(--text);
-    outline: none;
-  }
-  .label-add-input.hidden { display: none; }
+  button.ai-tag:hover { border-color: var(--cyan); }
 
   .score-stars { display: flex; gap: 2px; }
   .star {
@@ -364,8 +345,14 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     width: min(90vw, 480px);
   }
   #playerFallback.show { display: block; }
+  #playerDouyinStatus {
+    position: absolute; inset: 50% auto auto 50%; transform: translate(-50%, -50%);
+    width: max-content; max-width: min(60%, 320px); margin: 0;
+    text-align: center; color: #ddd; font-size: 13px; pointer-events: none;
+  }
+  #playerDouyinStatus:empty { display: none; }
   #playerFallback p { margin: 0 0 12px; }
-  #playerRefreshBtn { font-size: 12px; padding: 7px 14px; }
+  #playerRefreshBtn, #playerSkipBtn { min-height: 44px; font-size: 13px; padding: 7px 14px; margin: 4px; }
   #playerExternalLink, #playerYoutubeLink {
     display: inline-flex; align-items: center; justify-content: center;
     min-height: 44px; padding: 10px 18px; margin: 4px;
@@ -484,16 +471,32 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     border: none; background: transparent; font-size: 28px;
   }
   #playerScoreDescription { font-size: 14px; color: var(--text); overflow-wrap: anywhere; }
-  #playerSheet .labels-row { justify-content: flex-start; }
   #playerSheetActions { display: flex; gap: 10px; padding-top: 12px; border-top: 1px solid var(--line); }
   #playerSheetActions button { flex: 1; padding: 10px; font-size: 13px; border-radius: 8px; }
   #playerUnfollowBtn { background: transparent; border: 1px solid var(--line); color: var(--text-dim); }
   #playerUnfollowBtn:hover:not(:disabled) { border-color: var(--coral); color: var(--coral); }
   #playerUnfollowBtn:disabled { opacity: 0.5; cursor: default; }
-  .tag-key-help { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
-  #playerTagStatus { margin: 0; color: var(--coral); font-size: 13px; }
-  #playerTagStatus:empty { display: none; }
-  #playerLabels .label-chip:focus { outline: 2px solid var(--cyan); outline-offset: 3px; }
+  #playerUnfollowDialog {
+    width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px);
+    border: 1px solid var(--line); border-radius: 16px;
+    padding: 20px; background: var(--panel); color: var(--text);
+  }
+  #playerUnfollowDialog::backdrop { background: rgba(0,0,0,.65); }
+  #playerUnfollowDialog h2 { margin: 0 0 8px; font-size: 18px; overflow-wrap: anywhere; }
+  #playerUnfollowDialog p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; color: var(--text-dim); }
+  #playerUnfollowDialog form { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+  #playerUnfollowDialog button { min-height: 44px; }
+  #playerUnfollowConfirm { border-color: var(--coral); color: var(--coral); }
+  #creatorRemovalNotice {
+    position: fixed; z-index: 70; bottom: max(16px, env(safe-area-inset-bottom)); left: 50%;
+    transform: translateX(-50%); width: max-content; max-width: calc(100vw - 32px);
+    padding: 10px 14px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel); color: var(--text); font-size: 13px; pointer-events: none;
+  }
+  #creatorRemovalNotice:empty { display: none; }
+  .rating-key-help { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
+  #playerRatingStatus { margin: 0; color: var(--coral); font-size: 13px; }
+  #playerRatingStatus:empty { display: none; }
 
   #channelHeader {
     display: flex; align-items: center; gap: 10px;
@@ -514,16 +517,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     min-height: 0; /* same shrink-to-make-room fix as #playerCard video */
   }
   #playerCard iframe.hidden { display: none; }
-
-  /* Sits directly on top of the YouTube iframe. A cross-origin iframe's
-     touches/wheel are handled entirely inside YouTube's own document and
-     never bubble to our touchstart/touchend/wheel listeners on
-     #playerOverlay — this same-document layer intercepts them first so
-     swipe-to-navigate and tap-to-pause (see playerYtCapture click/touch
-     listeners below) actually reach our code. Sits below the close button
-     and rail (z-index 8-9) so those stay clickable, above the iframe itself. */
-  #playerYtCapture { position: absolute; inset: 0; z-index: 6; }
-  #playerYtCapture.hidden { display: none; }
 
   .platform-badge {
     font-size: 9.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em;
@@ -568,7 +561,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
        circles, sized for touch from the base CSS, so they don't need a
        mobile-specific bump the way these do. */
     .watch-toggle { padding: 9px 10px; font-size: 12.5px; }
-    .label-chip { padding: 8px 13px; font-size: 13.5px; }
     #playerSheetActions button { min-height: 44px; font-size: 13.5px; }
     #playerSheet .score-stars .star { font-size: 28px; }
   }
@@ -636,7 +628,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     #playerSheet { padding-bottom: max(20px, env(safe-area-inset-bottom)); }
 
     .brand small { display: none; }
-    #recommendedBtn { font-size: 12px; padding: 7px 9px; }
     #searchBox { width: 100%; }
     #headerControls { width: auto; }
     aside#sidebar { width: min(82vw, 300px); }
@@ -660,6 +651,15 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     grid-template-rows: minmax(0, 1fr) auto;
     justify-content: stretch; align-items: stretch;
   }
+  #playerCard.youtube {
+    grid-template-rows: calc(56px + env(safe-area-inset-top)) minmax(0, 1fr) auto;
+  }
+  #playerCard.youtube #playerMediaWrap { grid-row: 2; }
+  #playerCard.youtube #playerInfoOverlay { grid-row: 3; }
+  #playerCard.youtube #playerRail {
+    left: 50%; right: auto; top: -28px;
+    transform: translate(-50%, -50%); flex-direction: row;
+  }
   @media (min-width: 861px) {
     #playerInfoOverlay #playerYoutubeLink { display: none; }
   }
@@ -670,6 +670,8 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   }
   #playerCard video {
     grid-row: 1; grid-column: 1;
+    width: min(100cqw, calc(100cqh * var(--douyin-aspect, 0.5625)));
+    height: auto;
     max-width: 100%; max-height: 100%;
   }
   #playerCard iframe {
@@ -780,7 +782,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     <div class="settings-column">
       <section class="settings-section" id="settings-feed"><h2>Feed preferences</h2><p>Choose which videos appear in your feed.</p>
 
-  <button id="recommendedBtn" title="Rank unwatched videos by score/star/watch-later/label affinity and show only the top 40 — for when the feed feels overwhelming">Recommended</button>
   <label class="check"><input type="checkbox" id="unwatchedOnly" checked> Unwatched only</label>
   <label class="check"><input type="checkbox" id="starredOnly"> Starred only</label>
   <label class="check"><input type="checkbox" id="watchLaterOnly"> Watch later only</label>
@@ -790,7 +791,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <option value="youtube">YouTube</option>
     </select>
     <select id="labelFilter">
-      <option value="">All labels</option>
+      <option value="">All AI tags</option>
     </select>
     <label class="check"><input type="checkbox" id="showUnlisted"> Show unlisted</label>
 
@@ -800,6 +801,10 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
         <p id="syncStatus" role="status" aria-live="polite"></p>
         <div id="syncPlatformStatus" aria-live="polite"></div>
         <p id="syncLibraryTotal"></p>
+      </section>
+      <section class="settings-section"><h2>AI summaries</h2>
+        <button id="summaryBackfillBtn" type="button">Backfill summaries</button>
+        <p id="summaryBackfillStatus" role="status"></p>
       </section>
       <section class="settings-section" id="settings-account"><h2>Accounts &amp; maintenance</h2><p>Manage platform access and refresh old video links.</p>
     <button id="reloginBtn">Manage login</button>
@@ -857,11 +862,13 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <span id="speedBadge"></span>
       <video id="playerVideo" autoplay playsinline></video>
       <iframe id="playerFrame" class="hidden" title="YouTube video player" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; fullscreen; picture-in-picture" allowfullscreen></iframe>
-      <div id="playerYtCapture" class="hidden"></div>
+      <p id="playerDouyinStatus" role="status"></p>
       <div id="playerFallback">
-        <p id="playerFallbackMsg">Playback isn't available right now — this can happen either because the video was synced before we started saving playable links, or because Douyin's saved link expired (its signed CDN URL is only valid for about a day).</p>
+        <p id="playerFallbackMsg" role="status">Playback isn't available right now — this can happen either because the video was synced before we started saving playable links, or because Douyin's saved link expired (its signed CDN URL is only valid for about a day).</p>
         <a id="playerExternalLink" href="https://www.youtube.com/" target="_blank" rel="noopener" hidden>Open in YouTube</a>
-        <button id="playerRefreshBtn">Refresh link</button>
+        <button id="playerRefreshBtn">Retry</button>
+        <button id="playerSkipBtn" type="button">Skip</button>
+        <p id="playerSkipStatus" role="status" hidden></p>
       </div>
       <!-- TikTok-style right-side action rail: Star and Watch later are
            direct single-tap toggles; the tag icon opens #playerSheet below
@@ -869,7 +876,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <div id="playerRail">
         <button id="playerStarToggle" class="rail-btn" title="Star for later review" aria-label="Star video" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 2.8 5.7 6.3.9-4.6 4.5 1.1 6.3-5.6-3-5.6 3 1.1-6.3L3 9.6l6.2-.9z"/></svg></button>
         <button id="playerWatchLaterToggle" class="rail-btn" title="Watch later" aria-label="Watch later" aria-pressed="false"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3.5 2"/></svg></button>
-        <button id="playerSheetToggle" class="rail-btn" title="Rate and tag" aria-label="Rate and tag" aria-expanded="false" aria-controls="playerSheet">
+        <button id="playerSheetToggle" class="rail-btn" title="Rate video" aria-label="Rate video" aria-expanded="false" aria-controls="playerSheet">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V4h8.3l8.7 6.7a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="8" r="1"/></svg><span class="rail-badge" id="playerRailBadge"></span>
         </button>
       </div>
@@ -883,8 +890,9 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
         <details id="playerSummary" hidden style="width:100%;max-width:640px">
           <summary>AI summary</summary>
           <p id="playerSummaryText"></p>
-          <small id="playerSummaryTags"></small>
+          <small id="playerSummarySource"></small>
         </details>
+        <div id="playerSummaryTags" class="ai-tags"></div>
         <div id="playerLink"><span id="playerYtNotice" role="status"></span></div>
         <div id="playerChannelRow">
           <span class="platform-badge" id="playerPlatformBadge"></span>
@@ -898,7 +906,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 <div id="playerSheetBackdrop"></div>
 <div id="playerSheet">
   <div class="sheet-head">
-    <h3>Rate &amp; tag</h3>
+    <h3>Rate video</h3>
     <button id="playerSheetClose" aria-label="Close">✕</button>
   </div>
   <div class="sheet-body">
@@ -906,15 +914,25 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <span class="score-stars" id="playerStars" role="group" aria-label="Score from 1 to 5"></span>
       <span id="playerScoreDescription" role="status"></span>
     </div>
-    <div class="labels-row" id="playerLabels"></div>
-    <p class="tag-key-help">h/j/k/l: move · Space: select · 1–5: score · Enter: save &amp; next</p>
-    <p id="playerTagStatus" role="status"></p>
+    <div class="ai-tags" id="playerRatingTags"></div>
+    <p class="rating-key-help">1–5: score · Enter: save &amp; next</p>
+    <p id="playerRatingStatus" role="status"></p>
     <div id="playerSheetActions">
       <button id="playerSubmitBtn" class="primary">Save &amp; next</button>
       <button id="playerUnfollowBtn"></button>
     </div>
   </div>
 </div>
+
+<div id="creatorRemovalNotice" role="status"></div>
+<dialog id="playerUnfollowDialog" aria-labelledby="playerUnfollowTitle" aria-describedby="playerUnfollowDetails">
+  <h2 id="playerUnfollowTitle"></h2>
+  <p id="playerUnfollowDetails"></p>
+  <form method="dialog">
+    <button value="cancel" autofocus>Cancel</button>
+    <button value="confirm" id="playerUnfollowConfirm"></button>
+  </form>
+</dialog>
 
 <script>
 const grid = document.getElementById('grid');
@@ -925,8 +943,6 @@ const unwatchedOnly = document.getElementById('unwatchedOnly');
 const showUnlisted = document.getElementById('showUnlisted');
 const starredOnly = document.getElementById('starredOnly');
 const watchLaterOnly = document.getElementById('watchLaterOnly');
-const recommendedBtn = document.getElementById('recommendedBtn');
-let recommendedMode = false;
 const syncBtn = document.getElementById('syncBtn');
 const backfillBtn = document.getElementById('backfillBtn');
 const syncStatus = document.getElementById('syncStatus');
@@ -947,9 +963,9 @@ const headerControls = document.getElementById('headerControls');
 
 // Shared by the creator drawer and the player: pins the body to its current
 // scroll offset so a touch-scroll gesture that starts over a fixed overlay
-// (the drawer, the player, the rate/tag sheet) can't leak through and
+// (the drawer, the player, the rating sheet) can't leak through and
 // scroll the grid page underneath instead — confirmed 2026-08-07 this was
-// happening with the rate/tag sheet. Guarded by bodyScrollLocked so a
+// happening with the rating sheet. Guarded by bodyScrollLocked so a
 // closeSidebar()/closePlayer() call that fires when nothing was actually
 // locked (e.g. selectCreator() calls closeSidebar() unconditionally, even
 // on desktop where the drawer never opened) is a safe no-op rather than
@@ -1011,8 +1027,8 @@ const creatorList = document.getElementById('creatorList');
 const playerOverlay = document.getElementById('playerOverlay');
 const playerVideo = document.getElementById('playerVideo');
 const playerFrame = document.getElementById('playerFrame');
-const playerYtCapture = document.getElementById('playerYtCapture');
 const playerFallback = document.getElementById('playerFallback');
+const playerDouyinStatus = document.getElementById('playerDouyinStatus');
 const playerExternalLink = document.getElementById('playerExternalLink');
 const playerYoutubeLink = document.getElementById('playerYoutubeLink');
 const playerTitle = document.getElementById('playerTitle');
@@ -1023,42 +1039,48 @@ const playerSourceLink = document.getElementById('playerSourceLink');
 const playerYtNotice = document.getElementById('playerYtNotice');
 const playerDate = document.getElementById('playerDate');
 const playerUnfollowBtn = document.getElementById('playerUnfollowBtn');
+const playerUnfollowDialog = document.getElementById('playerUnfollowDialog');
+const playerUnfollowConfirm = document.getElementById('playerUnfollowConfirm');
+const creatorRemovalNotice = document.getElementById('creatorRemovalNotice');
+const pendingCreatorRemovals = new Set();
+let creatorRemovalNoticeTimer;
 const playerClose = document.getElementById('playerClose');
 const speedBadge = document.getElementById('speedBadge');
 const playerStars = document.getElementById('playerStars');
-const playerLabels = document.getElementById('playerLabels');
+const playerSummaryTags = document.getElementById('playerSummaryTags');
+const playerRatingTags = document.getElementById('playerRatingTags');
 const playerStarToggle = document.getElementById('playerStarToggle');
 const playerWatchLaterToggle = document.getElementById('playerWatchLaterToggle');
 const playerSubmitBtn = document.getElementById('playerSubmitBtn');
-const playerTagStatus = document.getElementById('playerTagStatus');
+const playerRatingStatus = document.getElementById('playerRatingStatus');
 const playerSheetToggle = document.getElementById('playerSheetToggle');
 const playerRailBadge = document.getElementById('playerRailBadge');
 const playerSheet = document.getElementById('playerSheet');
 const playerSheetBackdrop = document.getElementById('playerSheetBackdrop');
 const playerSheetClose = document.getElementById('playerSheetClose');
 
-// The centered rate/tag dialog (rating, tags and channel actions) — hidden by
+// The centered rating dialog (rating, tags and channel actions) — hidden by
 // default, opened via the rail's tag icon, same idea as TikTok tucking
 // comments behind one icon instead of showing them inline under the video.
 function openSheet() {
   playerSheetToggle.setAttribute('aria-expanded', 'true');
   playerSheet.classList.add('show'); playerSheetBackdrop.classList.add('show');
-  playerTagStatus.textContent = '';
+  playerRatingStatus.textContent = '';
   requestAnimationFrame(() => requestAnimationFrame(() => {
     if (playerSheet.classList.contains('show') && !playerSheet.contains(document.activeElement)) {
-      playerLabels.querySelector('[data-label]')?.focus();
+      (playerStars.querySelector('[aria-pressed="true"]') || playerStars.firstElementChild)?.focus();
     }
   }));
 }
-function closeSheet() { playerSheetToggle.setAttribute('aria-expanded', 'false'); playerSheet.classList.remove('show'); playerSheetBackdrop.classList.remove('show'); }
+function closeSheet() { if (playerUnfollowDialog.open) playerUnfollowDialog.close(); playerSheetToggle.setAttribute('aria-expanded', 'false'); playerSheet.classList.remove('show'); playerSheetBackdrop.classList.remove('show'); }
 playerSheetToggle.addEventListener('click', openSheet);
 playerSheetClose.addEventListener('click', closeSheet);
 playerSheetBackdrop.addEventListener('click', closeSheet);
-// Visibility transitions can temporarily reject focus. Restore the tag cursor
+// Visibility transitions can temporarily reject focus. Restore focus
 // once the sheet has appeared, without moving it away from an edited field.
 playerSheet.addEventListener('transitionend', () => {
   if (playerSheet.classList.contains('show') && !playerSheet.contains(document.activeElement)) {
-    playerLabels.querySelector('[data-label]')?.focus();
+    (playerStars.querySelector('[aria-pressed="true"]') || playerStars.firstElementChild)?.focus();
   }
 });
 
@@ -1071,6 +1093,10 @@ let ytPlaying = true;
 let ytVolume = 100;
 let ytFallbackTimer = null;
 let playbackRecoveryAttempted = false;
+let douyinRefresh = null;
+let douyinRetryTimer;
+const DOUYIN_REFRESH_TIMEOUT_MS = 32000;
+const DOUYIN_RETRY_TIMEOUT_MS = 15000;
 let playbackGeneration = 0;
 // Cross-origin message silence cannot distinguish a playing video from a
 // blocked embed. A timeout may offer help, but must never hide/reload media.
@@ -1128,19 +1154,20 @@ async function loadPlayerSummary(videoId, generation) {
   const section = document.getElementById('playerSummary');
   section.hidden = true;
   section.open = false;
+  playerSummaryTags.replaceChildren();
+  playerRatingTags.replaceChildren();
   try {
     const response = await fetch(`/api/videos/${encodeURIComponent(videoId)}/summary`);
     if (!response.ok) return;
     const result = await response.json();
     if (generation !== playbackGeneration || currentVideo?.id !== videoId) return;
     const description = document.getElementById('playerSummaryText');
-    const labels = document.getElementById('playerSummaryTags');
-    labels.replaceChildren();
     if (!result.summary) {
       const message = {
         pending: 'Queued for summarization.',
         backfill: 'Queued for summarization when sync is idle.',
         failed: 'Summarization failed. MyFollows will retry later.',
+        unavailable: 'No video frames were available to summarize.',
       }[result.status];
       if (message) {
         description.textContent = message;
@@ -1149,13 +1176,23 @@ async function loadPlayerSummary(videoId, generation) {
       return;
     }
     description.textContent = result.summary;
-    labels.replaceChildren(document.createTextNode(`Based on ${result.source} `));
-    for (const label of result.tags || []) {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = label;
-      button.addEventListener('click', () => filterByAiLabel(label));
-      labels.appendChild(button);
+    document.getElementById('playerSummarySource').textContent = `Based on ${result.source}`;
+    if (result.status === 'ready' && result.tags?.length) {
+      playerSummaryTags.append('AI tags');
+      playerRatingTags.append('AI tags');
+      for (const tag of result.tags) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'ai-tag';
+        button.textContent = tag;
+        button.addEventListener('click', () => filterByAiLabel(tag));
+        playerSummaryTags.appendChild(button);
+
+        const badge = document.createElement('span');
+        badge.className = 'ai-tag';
+        badge.textContent = tag;
+        playerRatingTags.appendChild(badge);
+      }
     }
     section.hidden = false;
   } catch {}
@@ -1164,10 +1201,14 @@ async function loadPlayerSummary(videoId, generation) {
 function openPlayer(v) {
   if (!playerOverlay.classList.contains('show')) playerVideos = currentVideos.slice();
   playbackGeneration++;
+  douyinRefresh?.abort();
+  douyinRefresh = null;
+  clearTimeout(douyinRetryTimer);
   closeSheet();
   playbackRecoveryAttempted = false;
   playerVideo.controls = true;
   playerYtNotice.textContent = '';
+  playerDouyinStatus.textContent = '';
   playerFallbackMsg.textContent = 'This video could not be played. Retry or open it on the source platform.';
   lockBodyScroll();
   playerTitle.textContent = v.title || '(untitled)';
@@ -1176,34 +1217,33 @@ function openPlayer(v) {
   playerChannelName.textContent = `@${v.user || 'unknown'}`;
   playerDate.textContent = fmtDateWithAge(v.published_at);
   playerSourceLink.href = v.url;
-  playerExternalLink.hidden = v.platform !== 'youtube';
   playerExternalLink.href = v.platform === 'youtube'
     ? `https://www.youtube.com/watch?v=${encodeURIComponent(v.id)}` : 'https://www.youtube.com/';
+  playerExternalLink.hidden = v.platform !== 'youtube';
   playerYoutubeLink.hidden = v.platform !== 'youtube';
   playerYoutubeLink.href = playerExternalLink.href;
   playerRefreshBtn.hidden = false;
   playerSourceLink.setAttribute('aria-label', `Open this video on ${v.platform === 'youtube' ? 'YouTube' : 'Douyin'}`);
   playerSourceLink.title = v.platform === 'youtube' ? 'Open video on YouTube' : 'Open video on Douyin';
-  playerUnfollowBtn.disabled = false;
-  playerUnfollowBtn.textContent = v.platform === 'youtube' ? 'Unsubscribe channel' : 'Unfollow channel';
+  updatePlayerUnfollowButton(v);
   playerOverlay.classList.add('show');
   currentPlatform = v.platform;
+  document.getElementById('playerCard').classList.toggle('youtube', v.platform === 'youtube');
   currentVideo = v;
   loadPlayerSummary(v.id, playbackGeneration);
   playerRefreshBtn.disabled = false;
+  playerSkipBtn.disabled = false;
+  playerSkipStatus.hidden = true;
   clearTimeout(ytFallbackTimer); // stop any pending "blocked" check armed for
     // whatever was playing before — otherwise it could fire later and show
     // the YouTube fallback message over an unrelated (possibly Douyin) video
-  playerRefreshBtn.textContent = v.platform === 'youtube' ? 'Retry' : 'Refresh link';
+  playerRefreshBtn.textContent = 'Retry';
 
   if (v.platform === 'youtube') {
     // YouTube videos play via the official embed iframe — no CDN proxying
     // needed (unlike Douyin's play_url, which 403s without a Referer).
     // enablejsapi=1 + origin let us drive play/pause via postMessage (see
-    // togglePause) — needed because keyboard focus stays on our own
-    // document (autoplay never gives the iframe focus), so YouTube's own
-    // in-player Space handler never fires; without postMessage control,
-    // hitting Space here silently did nothing to the visible video.
+    // togglePause) while the parent page has keyboard focus.
     ytPlaying = true;
     ytVolume = 100;
     playerVideo.pause();
@@ -1211,17 +1251,14 @@ function openPlayer(v) {
     playerVideo.classList.add('hidden');
     playerFallback.classList.remove('show');
     playerFrame.classList.remove('hidden');
-    playerYtCapture.classList.remove('hidden');
     playerFrame.src = `https://www.youtube.com/embed/${v.id}?autoplay=1&playsinline=1&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
     armYtFallbackTimer();
   } else {
     playerFrame.classList.add('hidden');
-    playerYtCapture.classList.add('hidden');
     playerFrame.src = 'about:blank';
     playerVideo.classList.remove('hidden');
     playerFallback.classList.remove('show');
-    playerVideo.style.aspectRatio = ''; // clear any real ratio set for the
-      // previous video so this one starts from the 9:16 CSS placeholder again
+    playerVideo.style.removeProperty('--douyin-aspect');
     playerVideo.src = `/api/play/${v.id}`;
     playerVideo.playbackRate = DEFAULT_PLAYBACK_RATE;
   }
@@ -1255,23 +1292,15 @@ playerLayoutObserver.observe(playerFrame);
 playerLayoutObserver.observe(document.getElementById('playerMediaWrap'));
 window.addEventListener('resize', positionPlayerChrome);
 
-// Scoring/labeling/starring controls live in the player dialog (not the
-// grid card) — re-rendered fresh on each openPlayer() call since they
-// depend on which video is currently loaded. playerStarToggle itself is a
-// static element (its click listener is wired once, below, not here) —
-// only its label/active class needs updating per video.
 const SCORE_DESCRIPTIONS = ['Not interesting', 'Fine', 'Great', 'Excellent', 'Unbelievable'];
 
 let playerSaveQueue = Promise.resolve();
 function queuePlayerSave(v) {
-  const id = v.id, score = v.interest_score ?? null, labels = [...(v.labels || [])];
-  const saving = playerSaveQueue.catch(() => {}).then(async () => {
-    await setScore(id, score);
-    await setLabels(id, labels);
-  });
+  const id = v.id, score = v.interest_score ?? null;
+  const saving = playerSaveQueue.catch(() => {}).then(() => setScore(id, score));
   playerSaveQueue = saving;
   saving.catch(() => {
-    if (currentVideo?.id === id) playerTagStatus.textContent = 'Could not save. Press Enter to retry.';
+    if (currentVideo?.id === id) playerRatingStatus.textContent = 'Could not save. Press Enter to retry.';
   });
   return saving;
 }
@@ -1287,63 +1316,31 @@ function filterByAiLabel(label) {
   loadVideos();
 }
 
-function rememberLabelCategories(labels) {
-  for (const label of labels) {
-    if (!allLabelCategories.some(existing => existing.toLowerCase() === label.toLowerCase())) {
-      allLabelCategories.push(label);
-    }
-    if (![...labelFilter.options].some(option => option.value === label)) {
-      const option = document.createElement('option');
-      option.value = label; option.textContent = label.replace(/_/g, ' ');
-      labelFilter.appendChild(option);
-    }
-  }
-}
-
-let submittingTags = false;
-async function submitPlayerTags() {
-  if (!currentVideo || submittingTags) return;
-  if (!isRatedAndTagged(currentVideo)) {
-    playerTagStatus.textContent = 'Choose a score and at least one tag.';
+let submittingRating = false;
+async function submitPlayerRating() {
+  if (!currentVideo || submittingRating) return;
+  if (!currentVideo.interest_score) {
+    playerRatingStatus.textContent = 'Choose a score.';
     return;
   }
   const video = currentVideo, generation = playbackGeneration;
-  submittingTags = true; playerSubmitBtn.disabled = true;
-  playerTagStatus.textContent = 'Saving…';
+  submittingRating = true; playerSubmitBtn.disabled = true;
+  playerRatingStatus.textContent = 'Saving…';
   try {
     await queuePlayerSave(video);
     if (generation !== playbackGeneration) return;
     closeSheet();
     await goToVideo(1);
   } catch {
-    if (generation === playbackGeneration) playerTagStatus.textContent = 'Could not save. Press Enter to retry.';
+    if (generation === playbackGeneration) playerRatingStatus.textContent = 'Could not save. Press Enter to retry.';
   } finally {
-    submittingTags = false; playerSubmitBtn.disabled = false;
+    submittingRating = false; playerSubmitBtn.disabled = false;
   }
 }
-playerSubmitBtn.addEventListener('click', submitPlayerTags);
-
-function moveTagCursor(key) {
-  const chips = [...playerLabels.querySelectorAll('[data-label]')];
-  if (!chips.length) return;
-  let index = chips.indexOf(document.activeElement);
-  if (index < 0) { chips[0].focus(); return; }
-  if (key === 'h' || key === 'l') {
-    chips[Math.max(0, Math.min(chips.length - 1, index + (key === 'h' ? -1 : 1)))].focus();
-    return;
-  }
-  const from = chips[index].getBoundingClientRect();
-  const centerX = from.left + from.width / 2;
-  const candidates = chips.map(chip => ({chip, box: chip.getBoundingClientRect()}))
-    .filter(({box}) => key === 'j' ? box.top > from.top + 2 : box.top < from.top - 2);
-  candidates.sort((a, b) =>
-    (Math.abs(a.box.top - from.top) - Math.abs(b.box.top - from.top)) ||
-    (Math.abs(a.box.left + a.box.width / 2 - centerX) - Math.abs(b.box.left + b.box.width / 2 - centerX)));
-  candidates[0]?.chip.focus();
-}
+playerSubmitBtn.addEventListener('click', submitPlayerRating);
 
 function renderPlayerMark(v) {
-  const focusedLabel = playerLabels.contains(document.activeElement) ? document.activeElement.dataset.label : null;
+  const focusedScore = playerStars.contains(document.activeElement) ? document.activeElement.dataset.score : null;
   // Rail icons are icon-only (no label text — there's no room in a 46px
   // circle), with the active/inactive state carried by the filled vs.
   // outline glyph plus the .active background color set in CSS.
@@ -1355,13 +1352,8 @@ function renderPlayerMark(v) {
   playerWatchLaterToggle.classList.toggle('active', !!v.watch_later);
   playerWatchLaterToggle.setAttribute('aria-pressed', String(!!v.watch_later));
 
-  // Small badge on the tag icon so score/labels are visible at a glance
-  // without opening the sheet — the score number if set, otherwise a dot if
-  // any labels are set, otherwise nothing (matches TikTok's comment-count
-  // badge convention).
-  playerRailBadge.textContent = v.interest_score ? v.interest_score : ((v.labels || []).length ? '•' : '');
-  playerRailBadge.classList.toggle('show', !!(v.interest_score || (v.labels || []).length));
-
+  playerRailBadge.textContent = v.interest_score ?? '';
+  playerRailBadge.classList.toggle('show', !!v.interest_score);
 
   playerStars.innerHTML = [1,2,3,4,5].map(n =>
     `<button class="star${v.interest_score >= n ? ' filled' : ''}" data-score="${n}" aria-pressed="${v.interest_score === n}" aria-label="${n} ${n === 1 ? 'star' : 'stars'}: ${SCORE_DESCRIPTIONS[n - 1]}"><span aria-hidden="true">${v.interest_score >= n ? '★' : '☆'}</span></button>`
@@ -1377,72 +1369,13 @@ function renderPlayerMark(v) {
     });
   });
 
-  const activeLabels = v.labels || [];
-  // Union of the predefined categories and whatever's already on this video
-  // (covers custom labels added via "+" below, which aren't in
-  // allLabelCategories but must still show up as an active chip).
-  const chipLabels = [...new Set([...allLabelCategories, ...activeLabels])];
-  playerLabels.innerHTML = chipLabels.map(label =>
-    `<button type="button" class="label-chip${activeLabels.includes(label) ? ' active' : ''}" data-label="${escapeHtml(label).replace(/"/g, '&quot;')}" aria-pressed="${activeLabels.includes(label)}">${escapeHtml(label.replace(/_/g, ' '))}</button>`
-  ).join('') + `
-    <button class="label-chip label-add" id="labelAddBtn" type="button">+</button>
-    <input class="label-add-input hidden" id="labelAddInput" placeholder="new label" maxlength="30">
-  `;
-  playerLabels.querySelectorAll('.label-chip:not(.label-add)').forEach(chip => {
-    chip.addEventListener('click', () => {
-      const label = chip.dataset.label;
-      const labels = v.labels || (v.labels = []);
-      const idx = labels.indexOf(label);
-      if (idx === -1) labels.push(label); else labels.splice(idx, 1);
-      queuePlayerSave(v);
-      renderPlayerMark(v);
-    });
-  });
-
-  const addBtn = document.getElementById('labelAddBtn');
-  const addInput = document.getElementById('labelAddInput');
-  addBtn.addEventListener('click', () => {
-    addBtn.classList.add('hidden');
-    addInput.classList.remove('hidden');
-    addInput.focus();
-  });
-  let addFinished = false;
-  function finishNewLabel(cancel = false) {
-    if (addFinished) return;
-    addFinished = true;
-    const label = addInput.value.trim();
-    if (!cancel && label) {
-      const existing = allLabelCategories.find(l => l.toLowerCase() === label.toLowerCase()) || label;
-      const labels = v.labels || (v.labels = []);
-      if (!labels.some(l => l.toLowerCase() === existing.toLowerCase())) labels.push(existing);
-      rememberLabelCategories([existing]);
-      queuePlayerSave(v);
-    }
-    renderPlayerMark(v);
-    if (playerSheet.classList.contains('show')) playerLabels.querySelector('[data-label]')?.focus();
-  }
-  addInput.addEventListener('keydown', e => {
-    e.stopPropagation();
-    if (e.key === 'Enter' || e.key === 'Escape') {
-      e.preventDefault(); finishNewLabel(e.key === 'Escape');
-    }
-  });
-  addInput.addEventListener('blur', () => finishNewLabel());
-  if (focusedLabel) {
-    [...playerLabels.querySelectorAll('[data-label]')].find(chip => chip.dataset.label === focusedLabel)?.focus();
-  }
+  if (focusedScore) playerStars.querySelector(`[data-score="${focusedScore}"]`)?.focus();
 }
 
 playerVideo.addEventListener('loadedmetadata', () => {
-  // CSS `aspect-ratio: 9/16` is a specified (non-auto) value, which per
-  // spec WINS over the video's real intrinsic ratio rather than being
-  // overridden by it — confirmed 2026-07-28, this was silently forcing
-  // every video (portrait or not) into a 9:16 box, then letterboxing the
-  // real content again inside that wrong box. Once real dimensions are
-  // known, set them as an inline style (higher specificity than the CSS
-  // rule) so max-width/max-height sizing uses the video's true shape.
+  // Size the video and its loading placeholder from the same aspect ratio.
   if (playerVideo.videoWidth && playerVideo.videoHeight) {
-    playerVideo.style.aspectRatio = `${playerVideo.videoWidth} / ${playerVideo.videoHeight}`;
+    playerVideo.style.setProperty('--douyin-aspect', playerVideo.videoWidth / playerVideo.videoHeight);
   }
 });
 
@@ -1488,7 +1421,7 @@ function markPlayingVideoWatched() {
   v.watched = true;
   toggleWatched(v.id, true).catch(() => { v.watched = false; });
 }
-function promptPlaybackTags() {
+function promptPlaybackRating() {
   if (!currentVideo) return;
   if (currentPlatform === 'youtube') {
     ytCommand('pauseVideo');
@@ -1499,44 +1432,63 @@ function promptPlaybackTags() {
   openSheet();
 }
 playerVideo.addEventListener('ended', () => {
-  if (currentPlatform === 'douyin') promptPlaybackTags();
+  if (currentPlatform === 'douyin') promptPlaybackRating();
 });
 
+playerVideo.addEventListener('loadeddata', () => {
+  clearTimeout(douyinRetryTimer);
+  if (currentPlatform === 'douyin') playerDouyinStatus.textContent = '';
+});
 playerVideo.addEventListener('playing', () => {
   if (currentPlatform === 'douyin') markPlayingVideoWatched();
 });
 
+function showDouyinPlaybackFailure(message) {
+  clearTimeout(douyinRetryTimer);
+  playerVideo.removeAttribute('src');
+  playerVideo.load();
+  playerDouyinStatus.textContent = message;
+}
+
 async function recoverDouyinPlayback() {
-  if (!currentVideo || currentPlatform !== 'douyin') return;
+  if (!currentVideo || currentPlatform !== 'douyin' || douyinRefresh) return;
   const generation = playbackGeneration;
-  const id = currentVideo.id;
+  const id = encodeURIComponent(currentVideo.id);
+  const controller = new AbortController();
+  douyinRefresh = controller;
+  const timeout = setTimeout(() => controller.abort(), DOUYIN_REFRESH_TIMEOUT_MS);
   playbackRecoveryAttempted = true;
-  playerRefreshBtn.disabled = true;
-  playerVideo.classList.add('hidden');
-  playerFallbackMsg.textContent = 'Refreshing the video link…';
-  playerFallback.classList.add('show');
+  showDouyinPlaybackFailure('Refreshing the video link…');
   try {
-    const res = await fetch(`/api/videos/${encodeURIComponent(id)}/refresh_play_url`, {method: 'POST'});
+    const res = await fetch(`/api/videos/${id}/refresh_play_url`, {
+      method: 'POST', signal: controller.signal,
+    });
     const data = await res.json();
     if (generation !== playbackGeneration) return;
-    if (!res.ok || !data.ok) throw new Error(data.error || 'No playable link found. Try logging in again.');
-    playerFallback.classList.remove('show');
-    playerVideo.classList.remove('hidden');
-    playerVideo.src = `/api/play/${encodeURIComponent(id)}?retry=${Date.now()}`;
+    if (!res.ok || !data.ok) throw new Error(data.error || 'Douyin did not return a playable link.');
+    playerDouyinStatus.textContent = 'Loading video…';
+    playerVideo.src = `/api/play/${id}?retry=${Date.now()}`;
     playerVideo.playbackRate = DEFAULT_PLAYBACK_RATE;
+    douyinRetryTimer = setTimeout(() => {
+      if (generation === playbackGeneration) {
+        showDouyinPlaybackFailure('The refreshed video did not load. Reopen the video to try again.');
+      }
+    }, DOUYIN_RETRY_TIMEOUT_MS);
   } catch (error) {
-    if (generation === playbackGeneration) playerFallbackMsg.textContent = `Could not play this video: ${error.message}`;
+    if (generation !== playbackGeneration) return;
+    playerDouyinStatus.textContent = controller.signal.aborted
+      ? 'Refreshing the link timed out. Reopen the video to try again.'
+      : `Could not refresh the link: ${error.message}`;
   } finally {
-    if (generation === playbackGeneration) playerRefreshBtn.disabled = false;
+    clearTimeout(timeout);
+    if (douyinRefresh === controller) douyinRefresh = null;
   }
 }
 
 playerVideo.addEventListener('error', () => {
-  if (currentPlatform !== 'douyin' || !currentVideo) return;
+  if (currentPlatform !== 'douyin' || !currentVideo || douyinRefresh || !playerVideo.getAttribute('src')) return;
   if (!playbackRecoveryAttempted) { recoverDouyinPlayback(); return; }
-  playerVideo.classList.add('hidden');
-  playerFallbackMsg.textContent = 'Playback failed after refreshing. Retry or open on Douyin.';
-  playerFallback.classList.add('show');
+  showDouyinPlaybackFailure('The refreshed link did not play. Reopen the video to try again.');
 });
 
 const playerRefreshBtn = document.getElementById('playerRefreshBtn');
@@ -1552,15 +1504,11 @@ window.addEventListener('message', (event) => {
   clearTimeout(ytFallbackTimer);
   playerYtNotice.textContent = '';
   if (data.event === 'onAutoplayBlocked') {
-    // A phone may require a tap inside the cross-origin player itself.
-    // Let YouTube receive that tap instead of intercepting it for gestures.
     ytPlaying = false;
-    playerYtCapture.classList.add('hidden');
     playerYtNotice.textContent = ' · Tap Play in the YouTube player to start.';
   }
   if (data.event === 'onError') {
     playerFrame.classList.add('hidden');
-    playerYtCapture.classList.add('hidden');
     const code = Number(data.info);
     const embeddingBlocked = code === 101 || code === 150;
     playerRefreshBtn.hidden = embeddingBlocked;
@@ -1572,35 +1520,59 @@ window.addEventListener('message', (event) => {
       150: 'The owner does not allow this video to play in embedded players.',
       153: 'YouTube could not verify this embedded player. The browser may be withholding the site referrer.'
     };
-    playerFallbackMsg.textContent = `YouTube error ${Number.isFinite(code) ? code : 'unknown'}: ${reasons[code] || 'YouTube could not play this embed.'} Use Open in YouTube to watch there, then return here to rate and tag.`;
+    playerFallbackMsg.textContent = `YouTube error ${Number.isFinite(code) ? code : 'unknown'}: ${reasons[code] || 'YouTube could not play this embed.'} Open in YouTube to watch and rate later, or skip this video.`;
     playerFallback.classList.add('show');
   }
   const state = data.event === 'onStateChange' ? data.info : data.info?.playerState;
-  if (state === 0) promptPlaybackTags();
+  if (state === 0) promptPlaybackRating();
   if (state === 1 || state === 2) ytPlaying = state === 1;
   if (state === 1) {
     playerFrame.classList.remove('hidden');
-    playerYtCapture.classList.remove('hidden');
     playerFallback.classList.remove('show');
     markPlayingVideoWatched();
   }
 });
 
-playerRefreshBtn.addEventListener('click', async () => {
-  if (!currentVideo) return;
-  if (currentPlatform === 'youtube') {
-    playerFallback.classList.remove('show');
-    playerFrame.classList.remove('hidden');
-    playerYtCapture.classList.remove('hidden');
-    playerFrame.src = `https://www.youtube.com/embed/${currentVideo.id}?autoplay=1&playsinline=1&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
-    armYtFallbackTimer();
-    return;
+playerRefreshBtn.addEventListener('click', () => {
+  if (!currentVideo || currentPlatform !== 'youtube') return;
+  playerFallback.classList.remove('show');
+  playerFrame.classList.remove('hidden');
+  playerFrame.src = `https://www.youtube.com/embed/${currentVideo.id}?autoplay=1&playsinline=1&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
+  armYtFallbackTimer();
+});
+
+const playerSkipBtn = document.getElementById('playerSkipBtn');
+const playerSkipStatus = document.getElementById('playerSkipStatus');
+
+playerSkipBtn.addEventListener('click', async () => {
+  if (!currentVideo || !playerFallback.classList.contains('show') || playerSkipBtn.disabled) return;
+  const generation = playbackGeneration;
+  const id = encodeURIComponent(currentVideo.id);
+  playerSkipBtn.disabled = true;
+  playerSkipStatus.hidden = true;
+  try {
+    const response = await fetch(`/api/videos/${id}/skip_playback`, {
+      method: 'POST', signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('Could not save the skip.');
+    if (generation !== playbackGeneration) return;
+    await goToVideo(1, {skipRating: true});
+    if (generation === playbackGeneration) closePlayer();
+  } catch {
+    if (generation === playbackGeneration) {
+      playerSkipStatus.textContent = 'Could not save the skip. Try again.';
+      playerSkipStatus.hidden = false;
+    }
+  } finally {
+    if (generation === playbackGeneration) playerSkipBtn.disabled = false;
   }
-  await recoverDouyinPlayback();
 });
 
 function closePlayer() {
   playbackGeneration++;
+  douyinRefresh?.abort();
+  douyinRefresh = null;
+  clearTimeout(douyinRetryTimer);
   playerVideos = [];
   currentVideo = null;
   currentPlatform = null;
@@ -1613,37 +1585,22 @@ function closePlayer() {
   playerVideo.removeAttribute('src');
   playerVideo.load();
   playerFrame.src = 'about:blank';
-  playerYtCapture.classList.add('hidden');
 }
 
 playerClose.addEventListener('click', closePlayer);
 document.getElementById('playerFullscreen').addEventListener('click', toggleVideoFocus);
-// Tapping/clicking the capture layer (see its definition above) is the only
-// way to pause a YouTube video by hand — the iframe itself is cross-origin
-// and never sees the click, and a swipe that crosses SWIPE_THRESHOLD_PX
-// doesn't fire a synthetic click (mobile browsers suppress it on real
-// finger movement), so this only fires for genuine taps, never swipes.
-playerYtCapture.addEventListener('click', togglePause);
 
 // The creator name links directly to the source video.
 
-// TikTok-style vertical swipe/scroll moves between videos in the currently
-// loaded list — but advancing to the NEXT video is gated on having both
-// rated (score) and tagged (label) the one currently open, so scrolling
-// can't be used to blow through the feed without engaging each video first.
-// Going back to the previous video is never gated.
-function isRatedAndTagged(v) {
-  return !!(v && v.interest_score && (v.labels || []).length);
-}
-
+// Advancing to the next video requires a score.
 let navLocked = false; // debounces both wheel (fires repeatedly per gesture) and touch swipes
-async function goToVideo(delta) {
-  if (!currentVideo || navLocked) return;
+async function goToVideo(delta, {skipRating = false} = {}) {
+  if (!currentVideo || (navLocked && !skipRating)) return;
   const idx = playerVideos.findIndex(v => v.id === currentVideo.id);
   if (idx === -1) return;
-  if (delta > 0 && !isRatedAndTagged(currentVideo)) {
-    showBadge('Rate & tag to continue ↑');
-    promptPlaybackTags();
+  if (delta > 0 && !skipRating && !currentVideo.interest_score) {
+    showBadge('Rate this video to continue ↑');
+    promptPlaybackRating();
     return;
   }
   const nextIdx = idx + delta;
@@ -1718,7 +1675,6 @@ function revealPlaybackControls() {
   if (currentPlatform === 'youtube') {
     ytCommand('pauseVideo');
     ytPlaying = false;
-    playerYtCapture.classList.add('hidden');
   } else {
     playerVideo.controls = true;
     playerVideo.pause();
@@ -1728,12 +1684,8 @@ function revealPlaybackControls() {
 
 function togglePause() {
   if (currentPlatform === 'youtube') {
-    // The iframe never has keyboard focus (autoplay starts it without a
-    // click), so YouTube's own Space handler never sees the keypress —
-    // drive play/pause explicitly via the postMessage API instead. There's
-    // no synchronous way to read the iframe's actual play state back, so
-    // this tracks it optimistically in `ytPlaying`, updated only by our
-    // own commands here and reset on each openPlayer() call.
+    // YouTube handles keys inside its iframe. Forward playback commands
+    // when the shortcut is used from the parent page.
     ytCommand(ytPlaying ? 'pauseVideo' : 'playVideo');
     ytPlaying = !ytPlaying;
     showBadge(ytPlaying ? '▶' : '❚❚');
@@ -1786,10 +1738,12 @@ function scoreFirstVideo(score) {
 }
 
 document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
+  if (e.target?.closest?.('#playerUnfollowDialog')) return;
+  if ((e.key === ' ' || e.code === 'Space') && e.target?.closest?.('#playerFallback button')) return;
   if ((e.key === ' ' || e.code === 'Space') &&
       (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey)) return;
   if (e.key === 'Escape') {
-    // One level at a time: closes the rate/tag sheet first if it's open,
+    // One level at a time: closes the rating sheet first if it's open,
     // so Escape doesn't skip past it straight to closing the whole player.
     if (playerSheet.classList.contains('show')) { closeSheet(); return; }
     closePlayer(); closeSidebar(); closeTools(); return;
@@ -1800,20 +1754,12 @@ document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
       (['INPUT', 'TEXTAREA', 'SELECT'].includes(activeElement.tagName) || activeElement.isContentEditable)) return;
 
   if (playerOverlay.classList.contains('show') && playerSheet.classList.contains('show')) {
-    if (['h', 'j', 'k', 'l'].includes(e.key)) {
-      e.preventDefault(); moveTagCursor(e.key); return;
-    }
     if (e.key === ' ' || e.code === 'Space') {
       e.preventDefault();
-      if (!e.repeat) {
-        const chip = playerLabels.contains(document.activeElement) && document.activeElement.matches('[data-label]')
-          ? document.activeElement : playerLabels.querySelector('[data-label]');
-        chip?.focus();
-        chip?.click();
-      }
+      if (!e.repeat && playerSheet.contains(document.activeElement)) document.activeElement.click();
       return;
     }
-    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) submitPlayerTags(); return; }
+    if (e.key === 'Enter') { e.preventDefault(); if (!e.repeat) submitPlayerRating(); return; }
   }
 
   if (playerOverlay.classList.contains('show')) {
@@ -1883,7 +1829,7 @@ function card(v) {
         <span class="date">${fmtDate(v.published_at)}</span>
       </div>
       <div class="row">
-        <span></span>
+        ${v.has_summary ? '<span class="summary-badge">AI summary</span>' : '<span></span>'}
         <button class="watch-toggle" data-id="${v.id}">${v.watched ? 'Mark unwatched' : 'Mark watched'}</button>
       </div>
     </div>
@@ -1904,15 +1850,6 @@ async function setScore(id, score) {
     body: JSON.stringify({ score }),
   });
   if (!response.ok) throw new Error('Could not save score');
-}
-
-async function setLabels(id, labels) {
-  const response = await fetch(`/api/videos/${id}/labels`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ labels }),
-  });
-  if (!response.ok) throw new Error('Could not save tags');
 }
 
 async function setStarred(id, starred) {
@@ -1946,7 +1883,7 @@ async function toggleUnlisted(platform, name, unlisted) {
   loadVideos();
 }
 
-// Wired once (unlike the score/label chips, which are rebuilt via innerHTML
+// Wired once (unlike the score buttons, which are rebuilt via innerHTML
 // on every renderPlayerMark call) since playerStarToggle is a static element.
 playerStarToggle.addEventListener('click', () => {
   if (!currentVideo) return;
@@ -1962,47 +1899,91 @@ playerWatchLaterToggle.addEventListener('click', () => {
   renderPlayerMark(currentVideo);
 });
 
-// Tries the real, hard-to-reverse unfollow/unsubscribe on the live
-// Douyin/YouTube account, then always purges the creator and all their
-// videos from this app regardless of whether that live action could be
-// confirmed (see /api/videos/{id}/unfollow_creator's docstring — the
-// automation is known-fragile, and the user-facing contract is "gone from
-// the app," not "the click on a third-party page definitely landed").
-playerUnfollowBtn.addEventListener('click', async () => {
-  if (!currentVideo) return;
-  const v = currentVideo;
-  const platformLabel = v.platform === 'youtube' ? 'YouTube' : 'Douyin';
-  const actionLabel = v.platform === 'youtube' ? 'unsubscribe from' : 'unfollow';
-  const ok = confirm(
-    `Really ${actionLabel} ${v.user || 'this creator'} on ${platformLabel}? ` +
-    `This tries to change your actual ${platformLabel} account, and removes them ` +
-    `and all their videos from this app either way.`
-  );
-  if (!ok) return;
+function creatorRemovalKey(video) {
+  return JSON.stringify([video.platform, video.user]);
+}
 
-  playerUnfollowBtn.disabled = true;
-  playerUnfollowBtn.textContent = 'Working…';
+function updatePlayerUnfollowButton(video) {
+  playerUnfollowBtn.disabled = pendingCreatorRemovals.has(creatorRemovalKey(video));
+  playerUnfollowBtn.textContent = playerUnfollowBtn.disabled ? 'Working…'
+    : video.platform === 'youtube' ? 'Unsubscribe channel' : 'Unfollow channel';
+}
+
+function showCreatorRemovalNotice(message, pending = false) {
+  clearTimeout(creatorRemovalNoticeTimer);
+  creatorRemovalNotice.textContent = message;
+  if (!pending) creatorRemovalNoticeTimer = setTimeout(() => { creatorRemovalNotice.textContent = ''; }, 10000);
+}
+
+async function waitForCreatorRemoval(jobId) {
+  for (;;) {
+    await new Promise(resolve => setTimeout(resolve, 1500));
+    const response = await fetch(`/api/creator_removals/${encodeURIComponent(jobId)}`, {
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error('Could not check removal status.');
+    const result = await response.json();
+    if (result.status !== 'pending') return result;
+  }
+}
+
+playerUnfollowBtn.addEventListener('click', () => {
+  if (!currentVideo || playerUnfollowDialog.open) return;
+  const youtube = currentVideo.platform === 'youtube';
+  const channel = currentVideo.user || 'this channel';
+  document.getElementById('playerUnfollowTitle').textContent =
+    youtube ? `Unsubscribe from ${channel}?` : `Unfollow ${channel}?`;
+  document.getElementById('playerUnfollowDetails').textContent =
+    `MyFollows will try to ${youtube ? 'unsubscribe on YouTube' : 'unfollow on Douyin'}. The channel and its videos will be removed from MyFollows even if the platform change fails.`;
+  playerUnfollowConfirm.textContent = youtube ? 'Unsubscribe' : 'Unfollow';
+  playerUnfollowDialog.showModal();
+});
+
+playerUnfollowDialog.querySelector('form').addEventListener('submit', async event => {
+  if (event.submitter !== playerUnfollowConfirm) return;
+  event.preventDefault();
+  if (!currentVideo || playerUnfollowBtn.disabled) return;
+  const v = currentVideo;
+  const generation = playbackGeneration;
+  const key = creatorRemovalKey(v);
+  const channel = v.user || 'this channel';
+  const youtube = v.platform === 'youtube';
+  const platform = youtube ? 'YouTube' : 'Douyin';
+  pendingCreatorRemovals.add(key);
+  playerUnfollowDialog.close();
+  updatePlayerUnfollowButton(v);
+  playerRatingStatus.textContent = '';
   try {
-    const res = await fetch(`/api/videos/${v.id}/unfollow_creator`, { method: 'POST' });
-    const data = await res.json();
-    if (data.ok) {
-      syncStatus.textContent = data.live_unfollowed
-        ? `${v.platform === 'youtube' ? 'Unsubscribed from' : 'Unfollowed'} ${v.user}`
-        : `Removed ${v.user} from the app, but the live ${platformLabel} ${actionLabel.split(' ')[0]} ` +
-          `couldn't be confirmed — you may still be following them there. ` +
-          `(${data.live_error || 'automation failed'})`;
-      closePlayer();
-      loadVideos();
-      loadCreators();
-    } else {
-      syncStatus.textContent = data.error || 'Could not complete this — try again, or do it manually on the site.';
-      playerUnfollowBtn.disabled = false;
-      playerUnfollowBtn.textContent = v.platform === 'youtube' ? 'Unsubscribe channel' : 'Unfollow channel';
+    const response = await fetch(`/api/videos/${encodeURIComponent(v.id)}/unfollow_creator`, {
+      method: 'POST', signal: AbortSignal.timeout(10000),
+    });
+    const {job_id: jobId, error} = await response.json();
+    if (!response.ok || !jobId) {
+      const message = error || 'Could not start the removal.';
+      if (generation === playbackGeneration) playerRatingStatus.textContent = message;
+      else showCreatorRemovalNotice(message);
+      return;
     }
-  } catch (err) {
-    syncStatus.textContent = 'Request failed — try again.';
-    playerUnfollowBtn.disabled = false;
-    playerUnfollowBtn.textContent = v.platform === 'youtube' ? 'Unsubscribe channel' : 'Unfollow channel';
+
+    if (generation === playbackGeneration) closePlayer();
+    showCreatorRemovalNotice(`${youtube ? 'Unsubscribing from' : 'Unfollowing'} ${channel}…`, true);
+    const result = await waitForCreatorRemoval(jobId);
+    if (result.status !== 'done') {
+      showCreatorRemovalNotice(result.error || `Could not remove ${channel}.`);
+      return;
+    }
+
+    playerVideos = playerVideos.filter(video => video === currentVideo || creatorRemovalKey(video) !== key);
+    loadVideos();
+    loadCreators();
+    showCreatorRemovalNotice(result.live_unfollowed
+      ? `${youtube ? 'Unsubscribed from' : 'Unfollowed'} ${channel}.`
+      : `Removed ${channel} from MyFollows. The change on ${platform} could not be confirmed.`);
+  } catch {
+    showCreatorRemovalNotice(`Could not confirm the removal of ${channel}. Check ${platform} before trying again.`);
+  } finally {
+    pendingCreatorRemovals.delete(key);
+    if (currentVideo && creatorRemovalKey(currentVideo) === key) updatePlayerUnfollowButton(currentVideo);
   }
 });
 
@@ -2055,7 +2036,6 @@ async function toggleWatched(id, watched) {
 
 function selectCreator(user) {
   activeUser = user;
-  if (recommendedMode) setRecommendedMode(false); // creator filter doesn't apply to the recommended pool
   renderCreatorActiveState();
   renderChannelHeader();
   loadVideos();
@@ -2146,27 +2126,6 @@ async function loadCreators() {
 }
 
 let currentVideos = [];
-let allLabelCategories = [];
-
-function setRecommendedMode(on) {
-  recommendedMode = on;
-  recommendedBtn.classList.toggle('active', on);
-  // The other filters don't apply to /api/videos/recommended (it always
-  // ranks unwatched videos from listed creators), so grey them
-  // out rather than leave them checked-but-silently-ignored.
-  [unwatchedOnly, showUnlisted, starredOnly, watchLaterOnly, platformFilter, labelFilter]
-    .forEach(el => { el.disabled = on; });
-}
-
-// Recommended mode keeps its bounded top-40 pool; the normal feed searches
-// all matching rows on the server before cursor pagination.
-function filterBySearch(videos) {
-  const q = searchBox.value.trim().toLowerCase();
-  if (!q) return videos;
-  return videos.filter(v =>
-    (v.title || '').toLowerCase().includes(q) || (v.user || '').toLowerCase().includes(q)
-  );
-}
 
 // Fetch only the current batch, with a cursor stable across watched removals.
 const FEED_BATCH_SIZE = 50;
@@ -2175,7 +2134,6 @@ let feedCursor = null;
 let feedHasMore = false;
 let feedLoading = false;
 let feedParams = '';
-let feedRecommended = false;
 let feedController = null;
 let feedRequestPromise = null;
 let feedError = false;
@@ -2195,7 +2153,7 @@ function updateFeedFooter() {
     ? 'Could not load videos. Try again.' : !feedHasMore && currentVideos.length ? 'You’ve reached the end.' : '';
   feedObserver.unobserve(feedSentinel);
   if (feedHasMore && !feedLoading && !feedError) feedObserver.observe(feedSentinel);
-  countLabel.textContent = currentVideos.length ? ` · ${currentVideos.length}${feedHasMore ? ' loaded' : ''}${feedRecommended ? ' recommended' : ''}` : '';
+  countLabel.textContent = currentVideos.length ? ` · ${currentVideos.length}${feedHasMore ? ' loaded' : ''}` : '';
 }
 
 function makeFeedParams() {
@@ -2207,7 +2165,6 @@ function makeFeedParams() {
   if (platformFilter.value) params.set('platform', platformFilter.value);
   const aiLabel = labelFilter.selectedOptions[0]?.dataset.aiLabel;
   if (aiLabel) params.set('ai_label', aiLabel);
-  else if (labelFilter.value) params.set('label', labelFilter.value);
   if (starredOnly.checked) params.set('starred', 'true');
   if (watchLaterOnly.checked) params.set('watch_later', 'true');
   if (searchBox.value.trim()) params.set('q', searchBox.value.trim());
@@ -2226,19 +2183,16 @@ async function loadMoreVideos() {
   updateFeedFooter();
   feedRequestPromise = (async () => {
     try {
-      const url = feedRecommended ? '/api/videos/recommended?limit=40' : '/api/videos?' + params.toString();
+      const url = '/api/videos?' + params.toString();
       const res = await fetch(url, {signal: controller.signal});
       if (!res.ok) throw new Error('Could not load videos');
       const data = await res.json();
       if (generation !== feedGeneration) return false;
       if (!Array.isArray(data.videos)) throw new Error('Invalid video response');
-      const more = !feedRecommended && !!data.has_more;
+      const more = !!data.has_more;
       if (more && (!data.next_cursor || data.next_cursor === feedCursor)) throw new Error('Invalid video cursor');
-      if (data.label_categories) {
-        rememberLabelCategories(data.label_categories);
-      }
       const seen = new Set(currentVideos.map(v => v.id));
-      const page = (feedRecommended ? filterBySearch(data.videos) : data.videos).filter(v => {
+      const page = data.videos.filter(v => {
         if (seen.has(v.id)) return false;
         seen.add(v.id); return true;
       });
@@ -2278,7 +2232,7 @@ function applySearch() {
 }
 function loadVideos() {
   const nextParams = makeFeedParams();
-  const changed = nextParams !== feedParams || recommendedMode !== feedRecommended;
+  const changed = nextParams !== feedParams;
   if (changed && !isSettingsRoute() && !playerOverlay.classList.contains('show')) window.scrollTo(0, 0);
   feedGeneration++;
   feedController?.abort();
@@ -2287,7 +2241,6 @@ function loadVideos() {
   feedCursor = null;
   feedHasMore = true;
   feedError = false;
-  feedRecommended = recommendedMode;
   feedParams = nextParams;
   currentVideos = [];
   grid.replaceChildren();
@@ -2499,9 +2452,29 @@ starredOnly.addEventListener('change', loadVideos);
 watchLaterOnly.addEventListener('change', loadVideos);
 platformFilter.addEventListener('change', () => { loadVideos(); loadCreators(); });
 labelFilter.addEventListener('change', loadVideos);
-recommendedBtn.addEventListener('click', () => { setRecommendedMode(!recommendedMode); loadVideos(); });
 syncBtn.addEventListener('click', runSync);
 backfillBtn.addEventListener('click', runBackfill);
+const summaryBackfillBtn = document.getElementById('summaryBackfillBtn');
+const summaryBackfillStatus = document.getElementById('summaryBackfillStatus');
+summaryBackfillBtn.addEventListener('click', async () => {
+  summaryBackfillBtn.disabled = true;
+  summaryBackfillStatus.textContent = 'Queuing summaries…';
+  try {
+    const response = await fetch('/api/summaries/backfill', {method: 'POST'});
+    const result = await response.json();
+    if (!response.ok) {
+      summaryBackfillStatus.textContent = result.error || 'Could not queue summaries.';
+      return;
+    }
+    summaryBackfillStatus.textContent = result.queued
+      ? `Queued ${result.queued} for summarization when sync is idle.`
+      : 'No additional videos to queue.';
+  } catch {
+    summaryBackfillStatus.textContent = 'Could not reach MyFollows to queue summaries.';
+  } finally {
+    summaryBackfillBtn.disabled = false;
+  }
+});
 reloginBtn.addEventListener('click', runRelogin);
 loginRetryBtn.addEventListener('click', startLogin);
 // Debounce server-side feed search while typing, especially on phones.
