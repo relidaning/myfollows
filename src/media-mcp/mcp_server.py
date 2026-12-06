@@ -1,5 +1,6 @@
 """MCP tools that own the Douyin and YouTube browser sessions."""
 
+import base64
 import logging
 
 from fastmcp import FastMCP
@@ -25,16 +26,15 @@ async def douyin_login_status() -> dict:
 
 @mcp.tool()
 async def douyin_login_start() -> dict:
-    """Open douyin.com and save a screenshot of the login QR code.
-
-    Send the image at the returned path to the user (e.g. via SendUserFile,
-    or open it directly if this host has a display) so they can scan it
-    with the Douyin app. Follow up with douyin_login_wait() once the user
-    confirms they scanned it. Prefer telling the user to just open the UI
-    at http://localhost:8082/ instead — it handles the QR display and
-    polling itself.
-    """
+    """Start Douyin login and return the URL for its QR image."""
     return await douyin._login_start_impl()
+
+
+@mcp.tool()
+async def douyin_login_qr() -> dict:
+    """Return the current login QR as a base64 PNG."""
+    image = douyin.login_qr_image()
+    return {"png": base64.b64encode(image).decode("ascii") if image else None}
 
 
 @mcp.tool()
@@ -49,9 +49,7 @@ async def douyin_sync_feed(limit: int = 30) -> dict:
 
     Returns a summary ({fetched, new, total_in_db}), not the full video
     list — browsing and marking watched happens in the UI at
-    http://localhost:8082/, not through Claude. Videos about drawing/
-    painting or gym/workout are auto-tagged and hidden from the UI's default
-    view (see common.py).
+    http://localhost:8082/.
     """
     return await douyin._run_sync(limit)
 

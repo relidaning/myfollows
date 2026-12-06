@@ -23,8 +23,9 @@ from starlette.responses import FileResponse, JSONResponse, Response, StreamingR
 
 import common
 import runtime
+import sync_state
 import summaries
-from common import LABEL_CATEGORIES, QR_IMAGE_PATH, _VIDEO_COLUMNS, _classify_labels, _db
+from common import _VIDEO_COLUMNS, _db
 
 _log = logging.getLogger(__name__)
 UI_HTML_PATH = os.path.join(os.path.dirname(__file__), "ui.html")
@@ -93,8 +94,8 @@ async def ui_index(request: Request) -> Response:
 
 @route("/api/sync/status", methods=["GET"])
 async def api_sync_status(request: Request) -> Response:
-    return JSONResponse({'platforms': runtime.sync_snapshot(),
-                         'job': runtime.sync_jobs.snapshot(),
+    return JSONResponse({'platforms': sync_state.sync_snapshot(),
+                         'job': sync_state.sync_jobs.snapshot(),
                          'interval_minutes': runtime.SYNC_INTERVAL // 60})
 
 
@@ -106,9 +107,9 @@ async def api_sync_start(request: Request) -> Response:
             raise ValueError()
     except ValueError:
         return JSONResponse({'error': 'limit must be an integer between 1 and 500'}, status_code=400)
-    started = runtime.sync_jobs.start(lambda: _perform_sync("Manual", limit), source='manual')
+    started = sync_state.sync_jobs.start(lambda: _perform_sync("Manual", limit), source='manual')
     return JSONResponse({'status': 'started' if started else 'already_running',
-                         'job': runtime.sync_jobs.snapshot()}, status_code=202 if started else 200)
+                         'job': sync_state.sync_jobs.snapshot()}, status_code=202 if started else 200)
 
 
 @route("/api/status", methods=["GET"])
@@ -123,9 +124,11 @@ async def api_login_start(request: Request) -> Response:
 
 @route("/api/login/qr.png", methods=["GET"])
 async def api_login_qr(request: Request) -> Response:
-    if not os.path.exists(QR_IMAGE_PATH):
+    image = (await call_tool("douyin_login_qr"))["png"]
+    if image is None:
         return JSONResponse({"error": "no QR available"}, status_code=404)
-    return FileResponse(QR_IMAGE_PATH)
+    return Response(base64.b64decode(image), media_type="image/png",
+                    headers={"Cache-Control": "no-store"})
 
 
 @route("/api/sync", methods=["POST"])
@@ -163,9 +166,7 @@ async def api_youtube_login_start(request: Request) -> Response:
 
 @route("/api/youtube/reload_session", methods=["POST"])
 async def api_youtube_reload_session(request: Request) -> Response:
-    """Called by scripts/import_youtube_cookies.py after writing a fresh
-    youtube_storage_state.json, so the import takes effect immediately
-    instead of needing a container restart."""
+    """Reload the SQLite session after scripts/import_youtube_cookies.py saves it."""
     return JSONResponse(await call_tool("youtube_reload_session"))
 
 
@@ -214,7 +215,6 @@ async def api_videos(request: Request) -> Response:
     except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
         return JSONResponse({'error': 'Invalid pagination: limit must be 1–200 and cursor must come from the previous page.'}, status_code=400)
     watched_param = request.query_params.get("watched")
-    show_filtered = request.query_params.get("show_filtered") == "true"
     user_param = request.query_params.get("user")
     platform_param = request.query_params.get("platform")
     label_param = request.query_params.get("label")
@@ -234,8 +234,6 @@ async def api_videos(request: Request) -> Response:
     if watched_param is not None:
         conditions.append("v.watched = ?")
         params.append(1 if watched_param == "true" else 0)
-    if not show_filtered:
-        conditions.append("v.filtered_category IS NULL")
     if not show_unlisted:
         conditions.append("COALESCE(cr.unlisted, 0) = 0")
     if user_param:
@@ -302,17 +300,7 @@ async def api_videos(request: Request) -> Response:
         v["unlisted"] = bool(v["unlisted"])
         v["labels"] = v["labels"].split(",") if v["labels"] else []
 
-    # Custom labels (added ad hoc via the "+" chip, not in LABEL_CATEGORIES)
-    # are promoted here so they become a selectable chip on every video and
-    # a real option in the top-bar filter dropdown, not just an active chip
-    # on the one video they were first typed on.
-    custom_labels = sorted({
-        label
-        for group in label_groups
-        for label in group.split(",")
-        if label not in LABEL_CATEGORIES
-    })
-    label_categories = list(LABEL_CATEGORIES.keys()) + custom_labels
+    label_categories = sorted({label for group in label_groups for label in group.split(",") if label})
     payload = {"videos": videos, "users": users, "label_categories": label_categories}
     if page_limit is not None:
         next_cursor = None
@@ -344,7 +332,7 @@ async def api_recommended(request: Request) -> Response:
     rows = conn.execute(
         f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, COALESCE(cr.unlisted, 0) "
         "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user "
-        "WHERE v.watched = 0 AND v.filtered_category IS NULL AND COALESCE(cr.unlisted, 0) = 0"
+        "WHERE v.watched = 0 AND COALESCE(cr.unlisted, 0) = 0"
     ).fetchall()
     scored_rows = conn.execute(
         "SELECT labels, interest_score FROM videos WHERE interest_score IS NOT NULL"
@@ -447,7 +435,7 @@ async def api_set_score(request: Request) -> Response:
 @route("/api/videos/{video_id}/labels", methods=["POST"])
 async def api_set_labels(request: Request) -> Response:
     """Body {"labels": ["ai_tech", "programming"]} — manual override of the
-    auto-classified labels (replaces them entirely, doesn't merge)."""
+    saved labels (replaces them entirely)."""
     video_id = request.path_params["video_id"]
     body = await request.json()
     labels = body.get("labels", [])
@@ -456,25 +444,6 @@ async def api_set_labels(request: Request) -> Response:
     conn.commit()
     conn.close()
     return JSONResponse({"ok": True})
-
-
-@route("/api/labels/backfill", methods=["POST"])
-async def api_labels_backfill(request: Request) -> Response:
-    """Re-runs the keyword classifier over every row (not just NULL ones) so
-    edits to LABEL_CATEGORIES take effect on already-synced videos without
-    waiting for a resync. Manual overrides made via /labels are overwritten —
-    that's a deliberate tradeoff for a personal single-user feed, not
-    something to build reconciliation for."""
-    conn = _db()
-    rows = conn.execute("SELECT id, title, content FROM videos").fetchall()
-    updated = 0
-    for video_id, title, content in rows:
-        labels = ",".join(_classify_labels(title or "", content or ""))
-        conn.execute("UPDATE videos SET labels = ? WHERE id = ?", (labels, video_id))
-        updated += 1
-    conn.commit()
-    conn.close()
-    return JSONResponse({"updated": updated})
 
 
 @route("/api/videos/{video_id}/unfollow_creator", methods=["POST"])
@@ -556,7 +525,7 @@ async def api_creators(request: Request) -> Response:
         "COALESCE(u.n, 0) AS unwatched_synced "
         "FROM creators c LEFT JOIN ("
         "SELECT user, platform, COUNT(*) AS n FROM videos "
-        "WHERE watched = 0 AND filtered_category IS NULL GROUP BY user, platform"
+        "WHERE watched = 0 GROUP BY user, platform"
         ") u ON u.user = c.name AND u.platform = c.platform"
     )
     params: list = []
@@ -652,7 +621,7 @@ _BASE_URL = f"http://127.0.0.1:{runtime.PORT}"
 
 
 def _sync_both_platforms(label_prefix: str) -> None:
-    runtime.sync_jobs.run(lambda: _perform_sync(label_prefix, runtime.SYNC_LIMIT),
+    sync_state.sync_jobs.run(lambda: _perform_sync(label_prefix, runtime.SYNC_LIMIT),
                           source=label_prefix.lower())
 
 
@@ -667,12 +636,12 @@ def _perform_sync(label_prefix: str, limit: int) -> None:
             try:
                 started = time.monotonic()
                 platform = label.lower()
-                runtime.sync_update(platform, running=True, queued=False,
+                sync_state.sync_update(platform, running=True, queued=False,
                     started_at=datetime.datetime.now(datetime.timezone.utc).isoformat(), error='')
                 resp = client.post(f"{_BASE_URL}{path}?limit={limit}")
                 resp.raise_for_status()
                 result = resp.json()
-                runtime.sync_update(platform, running=False,
+                sync_state.sync_update(platform, running=False,
                     completed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     ok=not bool(result.get('error') or result.get('stopped_early')),
                     fetched=result.get('fetched', 0), new=result.get('new', 0),
@@ -683,7 +652,7 @@ def _perform_sync(label_prefix: str, limit: int) -> None:
                     'duration_seconds': round(time.monotonic() - started, 3),
                     'fetched': result.get('fetched', 0)}))
             except Exception:
-                runtime.sync_update(label.lower(), running=False, ok=False, new=None, fetched=None, total_in_db=None,
+                sync_state.sync_update(label.lower(), running=False, ok=False, new=None, fetched=None, total_in_db=None,
                     completed_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
                     error='Sync request failed; check connectivity and login.')
                 _log.info('sync_operation %s', json.dumps({'platform': label.lower(), 'source': label_prefix.lower(),
@@ -758,7 +727,7 @@ def _scheduled_sync_loop() -> None:
     _startup_sync_once()
     while True:
         now = datetime.datetime.now()
-        next_run = runtime.next_sync_time(now)
+        next_run = sync_state.next_sync_time(now)
         _sleep_until(next_run)
 
         late = (datetime.datetime.now() - next_run).total_seconds()

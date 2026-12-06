@@ -1,0 +1,4 @@
+fastmcp>=4.1.8,<5
+starlette>=0.46,<2
+
+tomli>=2,<3; python_version < "3.11"

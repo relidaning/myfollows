@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Imports YouTube/Google session cookies from the local Chrome profile into
-data/youtube_storage_state.json, so the container can reuse an
+the MyFollows SQLite database, so the container can reuse an
 already-logged-in session instead of driving a fresh interactive login
-window (see media-mcp/youtube.py). Run this on the host (not in the
+window (see src/media-mcp/youtube.py). Run this on the host (not in the
 container) — it needs the host's Chrome profile and OS keyring.
 
 Chrome (Linux) encrypts cookie values with AES-128-CBC. The key is derived
@@ -18,11 +18,10 @@ cookie value shapes (e.g. NID's "NNN=..." prefix only appeared after byte
 Only .youtube.com / .google.com / accounts.google.com cookies are imported
 (not your whole Chrome cookie jar) — but note these are still full Google
 account session cookies (SID/SAPISID/etc.), not scoped to YouTube, so the
-output file is as sensitive as a password. It's written 0600 and already
-covered by the repo's .gitignore (see data/*storage_state.json).
+database contains sensitive login information and is kept out of Git.
 """
-import json
 import os
+from pathlib import Path
 import shutil
 import sqlite3
 import sys
@@ -34,8 +33,10 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers import Cipher, algorithms, modes
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src' / 'web'))
+from common import save_browser_session
+
 CHROME_COOKIES_DB = os.path.expanduser("~/.config/google-chrome/Default/Cookies")
-OUTPUT_PATH = os.path.join(os.path.dirname(__file__), "..", "data", "youtube_storage_state.json")
 RELOAD_URL = "http://localhost:8082/api/youtube/reload_session"
 
 # Chrome's cookies.samesite column -> Playwright's storage_state schema.
@@ -133,20 +134,17 @@ def main():
     if not cookies:
         sys.exit("No YouTube/Google cookies found or none could be decrypted — is Chrome logged in?")
 
-    out_path = os.path.abspath(OUTPUT_PATH)
-    with open(out_path, "w") as f:
-        json.dump({"cookies": cookies, "origins": []}, f)
-    os.chmod(out_path, 0o600)
-    print(f"Wrote {len(cookies)} cookies to {out_path} ({skipped} skipped)")
+    save_browser_session("youtube", {"cookies": cookies, "origins": []})
+    print(f"Saved {len(cookies)} cookies to the MyFollows database ({skipped} skipped)")
 
     # The server caches its browser context across requests and only reads
-    # storage_state.json once per process lifetime otherwise, so without
+    # the saved browser session once per context, so without
     # this the import would silently have no effect until a restart.
     try:
         urllib.request.urlopen(urllib.request.Request(RELOAD_URL, method="POST"), timeout=10)
         print("Told the running server to reload the session.")
     except Exception as e:
-        print(f"Wrote the file, but couldn't reach {RELOAD_URL} to reload it live ({e}) "
+        print(f"Saved the session, but couldn't reach {RELOAD_URL} to reload it live ({e}) "
               "— restart the container or call that endpoint manually.")
 
 

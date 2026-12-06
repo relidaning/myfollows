@@ -1,2 +1,0 @@
--r ../shared/requirements.txt
-playwright==1.47.0

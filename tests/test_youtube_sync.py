@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-SOURCE = Path(__file__).resolve().parents[1] / 'media-mcp/youtube.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/media-mcp/youtube.py'
 
 
 class BrowserError(Exception):
@@ -37,11 +37,12 @@ class YoutubeSyncTests(unittest.IsolatedAsyncioTestCase):
         page.locator.return_value.count = AsyncMock(return_value=1)
         ctx = MagicMock(new_page=AsyncMock(return_value=page))
         common = MagicMock()
+        common.has_browser_session.return_value = True
         common.upsert_videos.return_value = (len(videos), len(videos))
         following = AsyncMock(return_value=[{'name': 'Quiet creator', 'avatar_url': '', 'unread_count': 0}])
         if following_error:
             following.side_effect = BrowserError('changed selector')
-        scope = dict(os=MagicMock(), common=common, _headless_lock=asyncio.Lock(),
+        scope = dict(common=common, _headless_lock=asyncio.Lock(),
                      _get_headless_context=AsyncMock(return_value=ctx),
                      SUBSCRIPTIONS_URL='https://synthetic', VIDEO_CARD_SELECTOR='cards',
                      LOGGED_IN_SELECTOR='avatar', PlaywrightTimeoutError=BrowserError,

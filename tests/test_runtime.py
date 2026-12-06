@@ -15,15 +15,16 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'shared'))
 sys.path.insert(0, str(ROOT / 'scripts'))
+sys.path.insert(0, str(ROOT / 'src/web'))
 import runtime
+import sync_state
 from sync_report import aggregate, render
 
 
 class RuntimeTests(unittest.TestCase):
     def test_background_sync_returns_and_deduplicates(self):
-        jobs = runtime.SyncCoordinator()
+        jobs = sync_state.SyncCoordinator()
         entered, release, finished = threading.Event(), threading.Event(), threading.Event()
         def worker():
             entered.set()
@@ -45,7 +46,7 @@ class RuntimeTests(unittest.TestCase):
         self.assertTrue(jobs.run(lambda: None, 'scheduled'))
 
     def test_background_failure_releases_job(self):
-        jobs = runtime.SyncCoordinator()
+        jobs = sync_state.SyncCoordinator()
         def fail():
             raise RuntimeError('synthetic failure')
         self.assertTrue(jobs.run(fail, 'manual'))
@@ -55,18 +56,19 @@ class RuntimeTests(unittest.TestCase):
         self.assertEqual(jobs.snapshot()['error'], '')
 
     def test_sync_start_api_is_nonblocking_and_validates_limit(self):
-        tree = ast.parse((ROOT / 'web/server.py').read_text())
+        tree = ast.parse((ROOT / 'src/web/server.py').read_text())
         function = next(node for node in tree.body if isinstance(node, ast.AsyncFunctionDef) and node.name == 'api_sync_start')
         function.decorator_list = []
         entered, release = threading.Event(), threading.Event()
-        jobs = runtime.SyncCoordinator()
+        jobs = sync_state.SyncCoordinator()
         def worker(label, limit):
             self.assertEqual((label, limit), ('Manual', 30))
             entered.set()
             release.wait(2)
         scope = dict(Request=object, Response=object,
                      JSONResponse=lambda data, status_code=200: (data, status_code),
-                     runtime=SimpleNamespace(SYNC_LIMIT=30, sync_jobs=jobs), _perform_sync=worker)
+                     runtime=SimpleNamespace(SYNC_LIMIT=30), sync_state=SimpleNamespace(sync_jobs=jobs),
+                     _perform_sync=worker)
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<test>', 'exec'), scope)
         async def scenario():
             invalid = await scope['api_sync_start'](SimpleNamespace(query_params={'limit': '0'}))
@@ -85,12 +87,12 @@ class RuntimeTests(unittest.TestCase):
     def test_hourly_retry_and_daily_slot(self):
         with patch.object(runtime, 'SYNC_INTERVAL', 3600), patch.object(runtime, 'SYNC_HOUR', 6):
             now = dt.datetime(2026, 11, 16, 5, 40)
-            self.assertEqual(runtime.next_sync_time(now), now.replace(hour=6, minute=0))
+            self.assertEqual(sync_state.next_sync_time(now), now.replace(hour=6, minute=0))
             now = dt.datetime(2026, 11, 16, 7, 40)
-            self.assertEqual(runtime.next_sync_time(now), now + dt.timedelta(hours=1))
+            self.assertEqual(sync_state.next_sync_time(now), now + dt.timedelta(hours=1))
 
     def test_configuration_independent_of_cwd_and_validated(self):
-        env = dict(os.environ, PYTHONPATH=str(ROOT / 'shared'), SYNC_INTERVAL_MINUTES='15')
+        env = dict(os.environ, PYTHONPATH=str(ROOT / 'src/web'), SYNC_INTERVAL_MINUTES='15')
         result = subprocess.run([sys.executable, '-c', 'import runtime; print(runtime.SYNC_INTERVAL)'],
                                 cwd='/tmp', env=env, capture_output=True, text=True)
         self.assertEqual(result.stdout.strip(), '900')
@@ -127,7 +129,7 @@ class RuntimeTests(unittest.TestCase):
 
     def test_scheduler_continues_after_one_platform_fails(self):
         # Extract the scheduler without importing app modules or opening account data.
-        tree = ast.parse((ROOT / 'web/server.py').read_text())
+        tree = ast.parse((ROOT / 'src/web/server.py').read_text())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == '_perform_sync')
         from unittest.mock import MagicMock
         httpx = MagicMock()
@@ -135,11 +137,11 @@ class RuntimeTests(unittest.TestCase):
         response = MagicMock()
         response.json.return_value = {'fetched': 3, 'new': 2}
         client.post.side_effect = [RuntimeError('offline'), response]
-        scope = dict(httpx=httpx, runtime=runtime, time=__import__('time'), datetime=__import__('datetime'),
+        scope = dict(httpx=httpx, runtime=runtime, sync_state=sync_state, time=__import__('time'), datetime=__import__('datetime'),
                      json=json, _log=MagicMock(), _BASE_URL='http://synthetic')
         exec(compile(ast.Module(body=[function], type_ignores=[]), '<test>', 'exec'), scope)
         scope['_perform_sync']('Test', 30)
-        state = runtime.sync_snapshot()
+        state = sync_state.sync_snapshot()
         self.assertFalse(state['douyin']['ok'])
         self.assertTrue(state['youtube']['ok'])
         self.assertFalse(state['youtube']['running'])

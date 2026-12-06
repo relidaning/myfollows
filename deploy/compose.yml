@@ -1,0 +1,58 @@
+x-runtime: &runtime
+  network_mode: host
+  volumes:
+    - &database-mount
+      type: bind
+      source: ${db_dir:?Set db_dir in config.toml}
+      target: &database-target /var/lib/myfollows
+    - &config-mount ./config.toml:/app/config.toml:ro
+    - &log-mount ./logs:/app/logs
+  restart: unless-stopped
+
+x-environment: &environment
+  MYFOLLOWS_DB_MOUNT: *database-target
+  LOG_DIR: /app/logs
+  TZ: Asia/Shanghai
+  MCP_PORT: ${MCP_PORT:-8085}
+
+services:
+  web:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: src/web/Dockerfile
+    environment:
+      <<: *environment
+      PORT: ${WEB_PORT:-8082}
+      OLLAMA_URL:
+    depends_on:
+      media-mcp:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['PORT'] + '/health', timeout=4).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      start_interval: 1s
+
+  media-mcp:
+    <<: *runtime
+    build:
+      context: .
+      dockerfile: src/media-mcp/Dockerfile
+    volumes:
+      - *database-mount
+      - *config-mount
+      - *log-mount
+      # Headed YouTube login uses the desktop's X display.
+      - /tmp/.X11-unix:/tmp/.X11-unix:rw
+    environment:
+      <<: *environment
+      DISPLAY: ${DISPLAY:-:0}
+      YOUTUBE_PROXY_SERVER: ${YOUTUBE_PROXY_SERVER-http://127.0.0.1:10808}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ['MCP_PORT'] + '/health', timeout=4).close()"]
+      interval: 30s
+      timeout: 5s
+      start_period: 5s
+      start_interval: 1s

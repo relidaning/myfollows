@@ -9,9 +9,9 @@ any other LLM at runtime.
 ## Overview
 
 - **web** serves the browser UI and REST API using Starlette and Uvicorn
-  (`web/server.py`). It listens on `0.0.0.0:8082` and owns scheduled sync.
+  (`src/web/server.py`). It listens on `0.0.0.0:8082` and owns scheduled sync.
 - **media-mcp** serves MCP on `127.0.0.1:8085/mcp`
-  (`media-mcp/mcp_server.py`). The web service calls its tools for Douyin
+  (`src/media-mcp/mcp_server.py`). The web service calls its tools for Douyin
   and YouTube browser operations. The MCP process owns both browser sessions.
 - **The web UI at `http://localhost:8082/` is the whole app.** It shows a
   thumbnail grid of videos from both platforms (filterable by platform or
@@ -57,7 +57,7 @@ playback and reveals access to those controls; Space resumes. YouTube controls
 use controls=1; their final visibility is managed by YouTube itself, not an
 unsupported show-controls API.
 
-UI styling and responsive breakpoints live in `web/ui.html`; no frontend
+UI styling and responsive breakpoints live in `src/web/ui.html`; no frontend
 build step or new dependency is required. Rebuild the image to serve changes.
 
 The homepage fetches 50 videos initially and appends the next 50 near the
@@ -94,7 +94,7 @@ Detailed status lives in Settings → Sync. “New videos added” counts new da
 rows from that platform, “videos fetched” includes existing rows, and “Library”
 is the shared total across both platforms at the last update. Failed operations
 without a result show unavailable counts, not zero. Manual and scheduled jobs use
-`SYNC_LIMIT` from `settings.ini` (environment overrides apply); the optional start
+`SYNC_LIMIT` from `config.toml` (environment overrides apply); the optional start
 endpoint `limit` parameter accepts 1–500. This change removes UI blocking, not
 the external platforms’ scraping latency.
 
@@ -126,18 +126,30 @@ Only explicit player errors show a fallback. Embedded playback can still be
 restricted by YouTube. Event meanings follow the
 [YouTube IFrame API reference](https://developers.google.com/youtube/iframe_api_reference).
 
-Edit `shared/settings.ini` for the sync interval, daily hour, fetch limit,
-port, log location and retention. Matching uppercase environment variables
-override the file; integer settings are validated at startup. Relative log
-paths resolve against the source directory, independently of the launch cwd.
-`DATA_DIR`, browser session paths and `YOUTUBE_PROXY_SERVER` retain their existing
-environment configuration. Rebuild the image after changing the shipped settings
-or application source. Set `WEB_PORT` and `MCP_PORT` in the Compose
-environment to change listener ports and health checks together. Update
-external clients when changing a port. The web service defaults to loopback
-for its MCP connection and can override that URL with `MCP_URL` when run
-directly. Both containers use host networking for the local MCP endpoint,
-desktop display and YouTube proxy.
+Edit the root `config.toml` for runtime settings, including the database
+directory and filename:
+
+```toml
+db_dir = '/mnt/storage/myfollows'
+db_filename = 'library.sqlite3'
+```
+
+Relative directories resolve from the project root. Keep the file flat and
+use single quotes for database paths. Compose reads `db_dir` through its
+`include` directive and mounts the directory at `/var/lib/myfollows` in both
+containers so SQLite can keep its journal beside the database. The two Python
+processes read `db_filename` directly from `config.toml`.
+
+To relocate an existing database, stop both services, move the database to
+the new path, and update `config.toml` before starting again. Choose a directory
+outside the checkout or inside its ignored `data/` directory.
+
+Matching uppercase environment variables can override the other app settings.
+For the Compose listener ports, set `WEB_PORT` and `MCP_PORT` to update the
+health checks along with the services. The web service uses loopback for its
+MCP connection and supports `MCP_URL` for an explicit endpoint. Both containers
+use host networking for the local MCP connection, desktop display, and YouTube
+proxy.
 
 Operational logs append to `logs/YYYY-MM-DD.log` in UTC, with 14-day retention.
 Compose persists `/app/logs` to `./logs` at the repository root. Only payload-free
@@ -155,9 +167,11 @@ scheduled runs are included; legacy blocking API calls and retries are excluded.
 Reads are limited to 31 days and 8 MiB per day. The report contains aggregate
 metrics and never includes raw log lines.
 
-The UI, REST API, and scheduler live in `web/`. The MCP server and browser
-adapters live in `media-mcp/`. Each service has its own Dockerfile and uses
-the database code, runtime helpers, and settings in `shared/`.
+The UI, REST API, and scheduler live in `src/web/`. The MCP server and browser
+adapters live in `src/media-mcp/`. Both services use the SQLite store
+(`common.py`), configuration and logging (`runtime.py`), and base dependencies
+(`requirements-base.txt`) from `src/web/`. The web scheduler owns its
+process-local state in `src/web/sync_state.py`.
 Maintenance commands live in `scripts/`, checks in `tests/`, and mutable
 data in the ignored `data/` and `logs/` directories.
 Both containers use the same SQLite database. The MCP service writes
@@ -166,11 +180,11 @@ viewer state. Only the web process runs the scheduler.
 
 | Role | Implementation / source of truth | Replacement boundary |
 | --- | --- | --- |
-| HTTP and MCP | Starlette/Uvicorn in `web/server.py`, FastMCP in `media-mcp/mcp_server.py` | Preserve the REST and MCP contracts when replacing either server. |
+| HTTP and MCP | Starlette/Uvicorn in `src/web/server.py`, FastMCP in `src/media-mcp/mcp_server.py` | Preserve the REST and MCP contracts when replacing either server. |
 | Platform collection | Playwright, `douyin.py` / `youtube.py` | Selector/API changes require adapter code and live verification; session formats are browser-specific. |
-| Storage | SQLite, `shared/common.py`, `DATA_DIR` | A database engine change needs SQL/schema adaptation and explicit data migration. |
+| Storage | SQLite, `src/web/common.py`, database settings in `config.toml` | A database engine change needs SQL/schema adaptation and explicit data migration. |
 | Playback/UI | Native video, YouTube iframe, `ui.html` | A provider change needs player/event integration; changing a URL alone is insufficient. |
-| Scheduling/operations | Standard library, `runtime.py`, `settings.ini` | Timing settings are value changes; external scheduling must disable/replace the internal loop to avoid duplicates. |
+| Scheduling/operations | Standard library, `src/web/sync_state.py`, `config.toml` | Timing settings are value changes; external scheduling must disable/replace the internal loop to avoid duplicates. |
 
 Offline validation (no saved sessions or production database required):
 
@@ -209,11 +223,11 @@ Long captions are sampled across the video.
 
 Open **AI summary** in the player to see the summary, source, and AI labels.
 Click an AI label to filter the feed by that exact label. Feed search also
-includes AI labels. Manual labels and keyword filters are independent
-of model output. The SQLite queue survives restarts.
+includes AI labels. Saved manual labels are independent of model output.
+The SQLite queue survives restarts.
 
 Configure `SUMMARY_ENABLED`, `SUMMARY_IDLE_SECONDS`, `SUMMARY_MODEL`,
-`SUMMARY_TIMEOUT_SECONDS`, and `OLLAMA_URL` through `shared/settings.ini`
+`SUMMARY_TIMEOUT_SECONDS`, and `OLLAMA_URL` through `config.toml`
 or environment overrides. Generate
 an attempt and latency report from the daily UTC logs:
 
@@ -227,13 +241,24 @@ python3 scripts/sync_report.py --mode summary --output /tmp/myfollows-summaries.
 docker compose up -d --build --wait
 ```
 
-The first run builds both images. The MCP image supplies Playwright and Chromium. Both services share
-`data/` (gitignored — the `*storage_state.json` files hold live session
-cookies, never commit them):
-- `storage_state.json` — Douyin login session
-- `youtube_storage_state.json` — YouTube/Google login session
-- `videos.db` — SQLite: synced videos + watched state (both platforms)
-- `qrcode.png` — most recent Douyin login QR (regenerated each login attempt)
+The first run builds both images. The MCP image supplies Playwright and
+Chromium. Both services share the SQLite database configured in `config.toml`.
+It holds synced videos, viewer state, and Playwright login snapshots for
+Douyin and YouTube. The Douyin login QR lives in memory for the active login
+attempt. Treat database copies and backups as sensitive because they contain
+session cookies.
+
+If upgrading from standalone session files, run the migration with both
+services stopped. It verifies the two snapshots in SQLite before removing
+the old files. A differing existing database session or an invalid snapshot
+leaves the files in place.
+
+```bash
+docker compose stop
+docker compose build media-mcp
+docker compose run --rm --no-deps media-mcp python -c 'from common import migrate_browser_sessions; print(migrate_browser_sessions())'
+docker compose up -d --build --wait
+```
 
 Then open `http://localhost:8082/` — the page handles Douyin login (shows
 the QR, polls for scan completion) and syncing itself. Use the "Login to
@@ -259,7 +284,7 @@ changed — fix `QR_SELECTOR`/`LOGGED_IN_SELECTOR` in `douyin.py`.
 Google actively blocks automated sign-in (the classic "This browser or app
 may not be secure" wall), and there's no public QR-based login like
 Douyin's — so this can't be a fully headless, self-service flow the way
-Douyin's is. Two ways to get a session into `data/youtube_storage_state.json`:
+Douyin's is. Both login options save the browser session in SQLite.
 
 ### Option A: interactive login via a real desktop window
 
@@ -276,7 +301,7 @@ Douyin's is. Two ways to get a session into `data/youtube_storage_state.json`:
    Google's actual login UI, not automation, so it isn't treated as bot
    activity.
 3. Once `youtube.py` detects the logged-in avatar button, it saves the
-   session to `data/youtube_storage_state.json` and closes the window.
+   session in `data/videos.db` and closes the window.
    From then on, syncs reuse that saved session headlessly — no window
    needed again unless the session expires.
 
@@ -293,7 +318,7 @@ If you're already logged into YouTube in your own Chrome on this machine,
 `scripts/import_youtube_cookies.py` skips the interactive step entirely:
 it reads `.youtube.com`/`.google.com` cookies straight out of Chrome's local
 cookie DB (decrypting them via the OS keyring — Secret Service D-Bus API),
-writes them into `data/youtube_storage_state.json` in Playwright's format,
+saves the YouTube browser session in `data/videos.db`,
 and pings the running container so it picks up the change immediately (no
 restart needed). Run it from the repo root on the host (not in the
 container):
@@ -302,10 +327,8 @@ container):
 python3 scripts/import_youtube_cookies.py
 ```
 
-**This file is as sensitive as a password** — the imported cookies (SID,
-SAPISID, etc.) are your whole Google account session, not scoped to
-YouTube. It's written `0600` and already covered by `.gitignore`, same as
-the other `*storage_state.json` files.
+The importer needs write access to the database. Its host user must own
+`data/videos.db` when using the default owner-only database permissions.
 
 Google rotates some of these cookies as your real Chrome session keeps
 being used, so an imported session can go stale — if a sync suddenly
@@ -327,7 +350,7 @@ project's `.mcp.json`.
 | Tool | Purpose |
 |---|---|
 | `douyin_login_status()` | `{logged_in: bool}` |
-| `douyin_login_start()` | Opens douyin.com, screenshots the login QR to `data/qrcode.png` |
+| `douyin_login_start()` | Opens douyin.com and returns the current login QR URL |
 | `douyin_login_wait(timeout_sec=90)` | Blocks until the QR is scanned, then persists the session |
 | `douyin_sync_feed(limit=30)` | Fetches recent followed-creator videos + the creator sidebar list, upserts into the DB. Returns `{fetched, new, total_in_db, creators}` — not the video list, since browsing happens in the UI |
 | `douyin_backfill_play_urls(limit=50)` | Fetches playable links for rows synced before that field existed (one page load per video, ~2-3s each — slower than a sync, call repeatedly until `remaining` is 0). Also a "Fix old links" button in the UI |
@@ -351,14 +374,13 @@ project's `.mcp.json`.
 | `GET /api/youtube/status` | Same as `youtube_login_status`/poll — `{logged_in, in_progress}` |
 | `POST /api/youtube/login/start` | Same as `youtube_login_start` — returns `{status: "window_opened"}` |
 | `POST /api/youtube/sync?limit=30` | Same as `youtube_sync_feed` |
-| `GET /api/videos?watched=false&show_filtered=false&user=&platform=&label=&starred=` | List videos (JSON), filterable by watched state, creator, `platform` (`douyin`/`youtube`), `label` (one of `label_categories` in the response), and `starred=true`. Each video includes `interest_score` (1-5 or null), `labels` (array), and `starred` (bool) |
+| `GET /api/videos?watched=false&user=&platform=&label=&starred=` | List videos (JSON), filterable by watched state, creator, `platform` (`douyin`/`youtube`), `label` (one of `label_categories` in the response), and `starred=true`. Each video includes `interest_score` (1-5 or null), `labels` (array), and `starred` (bool) |
 | `POST /api/videos/{id}/watched` | Body `{"watched": true\|false}` |
 | `POST /api/videos/{id}/score` | Body `{"score": 1-5\|null}` — subjective, always user-set, never inferred |
-| `POST /api/videos/{id}/labels` | Body `{"labels": ["ai_tech", ...]}` — manual override of auto-classified labels |
+| `POST /api/videos/{id}/labels` | Body `{"labels": ["ai_tech", ...]}` — replaces the video’s saved labels |
 | `POST /api/videos/{id}/starred` | Body `{"starred": true\|false}` — plain bookmark flag, independent of watched/score, for a later review pass |
 | `POST /api/videos/{id}/watch_later` | Body `{"watch_later": true\|false}` — queue flag for long videos, independent of starred/score |
 | `GET /api/videos/recommended?limit=40` | Top `limit` unwatched videos ranked by `recommend_score` (blends interest_score, starred, watch_later, and label affinity) — see "Recommended Top 40" below |
-| `POST /api/labels/backfill` | Re-runs the keyword classifier (see "Interest labels" below) over every row, overwriting any manual label edits |
 | `GET /api/creators?platform=` | Creators (name, avatar, unread/unwatched counts) for the sidebar, optionally filtered by platform |
 | `GET /api/play/{id}` | Proxies a **Douyin** video's actual playable stream (see below) — YouTube videos instead play via the official `youtube.com/embed/{id}` iframe, no proxying needed |
 | `POST /api/videos/{id}/refresh_play_url` | Re-fetches this one video's `play_url` even if already populated — for a 403 caused by an *expired* signed CDN URL, not a missing one (see gotcha below); `/api/backfill` only targets rows where `play_url` is empty |
@@ -488,67 +510,12 @@ unscored video's star row looked like it wasn't rendering at all. Fixed by
 matching the visible-but-secondary treatment already used for `.user`/
 `.date` elsewhere (`var(--text-dim)`).
 
-## Content filters
+## Interest labels and scores
 
-Videos primarily about these topics are auto-tagged and hidden from the
-UI's default view (still in the DB, visible via "Show filtered"):
-- Drawing / painting (绘画, 画画, 美术, 手绘, 素描, 水彩, 马克笔, 临摹)
-- Gym / workout (健身, 胸肌, 背肌, 腹肌, 深蹲, 卧推, 撸铁, 增肌, "workout", "gym ")
-
-Implemented as a keyword match in `_classify_filter` / `FILTER_CATEGORIES`
-in `server.py` (title+content, case-insensitive) — deterministic, since
-sync happens from the UI's "Sync" button, not via per-video LLM
-judgment. When adding/removing a category, edit `FILTER_CATEGORIES` and
-rebuild (`docker compose up -d --build`).
-
-## Interest labels + score (added 2026-07-29)
-
-Separate from content filters (which hide things) — these are informational
-tags to help mark and later get recommendations from unwatched videos, not
-run at recommendation time by any LLM/model in the container.
-
-- **`labels`** (`videos.labels`, comma-string in the DB / array over the
-  API) — auto-assigned at sync time by `_classify_labels` /
-  `LABEL_CATEGORIES` in `common.py`, a keyword match like `_classify_filter`
-  but **not** mutually exclusive (a video can match several categories) and
-  informational only (nothing is hidden). Current categories: `ai_tech`,
-  `programming`, `english_learning`, `psychology`, `relationships`,
-  `financial`, `math_science`, `explainer`, `fitness`, `news`, `relaxation`
-  — chosen from what actually showed up in this feed, not a generic guess
-  (`relationships` in particular was added after the first backfill showed
-  an 11-video NPD/toxic-relationship cluster that didn't fit anywhere else);
-  edit
-  `LABEL_CATEGORIES` and call `POST /api/labels/backfill` to reclassify
-  existing rows after changing keywords (no rebuild needed for a backfill,
-  but a keyword *edit* to `common.py` does need
-  `docker compose up -d --build` first).
-- **`interest_score`** (`videos.interest_score`, 1-5 or null) — purely
-  subjective, always set by hand, never inferred from content. This is the
-  signal a recommendation pass (currently done ad hoc, not an in-app
-  feature) uses alongside labels to rank unwatched videos.
-
-**Marking UI lives in the player dialog, not the grid card** (moved there
-2026-07-29): opening a video (`openPlayer`) renders a star row and a full
-row of label chips below the title (`#playerMark` in `ui.html`,
-`renderPlayerMark()`), so you mark interest while actually watching instead
-of guessing from a thumbnail. Stars set `interest_score` (clicking the
-already-active star clears it back to null); label chips show *every*
-category (not just the auto-assigned ones) and toggle membership on click,
-calling `POST /api/videos/{id}/labels` with the full updated array each
-time — this is a manual override of the auto-classifier for that one video,
-per the backfill note above. The `<N>i` grid-level shortcut (N=1-5, scores
-the first visible video without opening the player) still works too.
-
-A trailing **`+` chip** opens an inline text input (Enter to add, Escape/
-blur to cancel) for one-off custom labels that aren't in
-`LABEL_CATEGORIES` at all — e.g. tagging a specific video "must watch
-twice" without adding a whole new global category for it. Custom labels
-just live in that video's `labels` string like any other; `renderPlayerMark`
-renders the *union* of `LABEL_CATEGORIES` and whatever's already on the
-video specifically so a custom label still shows as an active chip on
-reopen, even though it'll never appear in the top-bar label filter
-dropdown (that's populated from `label_categories`, the static predefined
-list only).
+Use **Rate & tag** in the player to save labels and a 1–5 interest score.
+The **+** chip adds a label. Saved labels appear in the tag suggestions and
+feed filter. Existing labels remain available after upgrading. Ollama
+generates a separate set of AI labels for the summary and AI-label filter.
 
 ## Starring videos for later review (added 2026-07-29)
 
@@ -559,7 +526,7 @@ content classification, just "come back to this." Toggled via the
 top of `#playerMark`, next to the score stars) — wired once as a static
 listener rather than rebuilt per `renderPlayerMark()` call like the score/
 label controls, since it doesn't need to regenerate a chip list. A
-**"Starred only"** checkbox in the header (next to "Show filtered") passes
+**"Starred only"** checkbox in the header passes
 `starred=true` to `GET /api/videos`, independent of the "Unwatched only"
 checkbox — so a starred video stays easy to find in a later review pass
 even after you've already watched it and it would otherwise have dropped
@@ -611,8 +578,7 @@ unwatched videos by a computed `recommend_score`, via `GET
 /api/videos/recommended?limit=40` (`api_recommended` in `server.py`). While
 active, the other filter controls are disabled (`setRecommendedMode` in
 `ui.html`) since the recommended pool ignores them — it's always drawn from
-unwatched, non-filtered-category, non-unlisted-creator videos, same base
-set as the default grid view. Picking a creator from the sidebar exits
+unwatched videos from listed creators. Picking a creator from the sidebar exits
 recommended mode automatically (`selectCreator`), since a single-creator
 filter doesn't compose with a cross-feed ranking.
 

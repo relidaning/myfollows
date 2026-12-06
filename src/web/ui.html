@@ -792,7 +792,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     <select id="labelFilter">
       <option value="">All labels</option>
     </select>
-    <label class="check"><input type="checkbox" id="showFiltered"> Show filtered (gym/drawing)</label>
     <label class="check"><input type="checkbox" id="showUnlisted"> Show unlisted</label>
 
       </section>
@@ -923,7 +922,6 @@ const empty = document.getElementById('empty');
 const emptyMsg = document.getElementById('emptyMsg');
 const countLabel = document.getElementById('countLabel');
 const unwatchedOnly = document.getElementById('unwatchedOnly');
-const showFiltered = document.getElementById('showFiltered');
 const showUnlisted = document.getElementById('showUnlisted');
 const starredOnly = document.getElementById('starredOnly');
 const watchLaterOnly = document.getElementById('watchLaterOnly');
@@ -2154,9 +2152,9 @@ function setRecommendedMode(on) {
   recommendedMode = on;
   recommendedBtn.classList.toggle('active', on);
   // The other filters don't apply to /api/videos/recommended (it always
-  // ranks the same unwatched/non-filtered/non-unlisted pool), so grey them
+  // ranks unwatched videos from listed creators), so grey them
   // out rather than leave them checked-but-silently-ignored.
-  [unwatchedOnly, showFiltered, showUnlisted, starredOnly, watchLaterOnly, platformFilter, labelFilter]
+  [unwatchedOnly, showUnlisted, starredOnly, watchLaterOnly, platformFilter, labelFilter]
     .forEach(el => { el.disabled = on; });
 }
 
@@ -2204,7 +2202,6 @@ function makeFeedParams() {
   const params = new URLSearchParams();
   params.set('limit', String(FEED_BATCH_SIZE));
   if (unwatchedOnly.checked) params.set('watched', 'false');
-  if (showFiltered.checked) params.set('show_filtered', 'true');
   if (showUnlisted.checked) params.set('show_unlisted', 'true');
   if (activeUser) params.set('user', activeUser);
   if (platformFilter.value) params.set('platform', platformFilter.value);
@@ -2497,7 +2494,6 @@ async function runRelogin() {
 }
 
 unwatchedOnly.addEventListener('change', loadVideos);
-showFiltered.addEventListener('change', loadVideos);
 showUnlisted.addEventListener('change', () => { loadVideos(); renderCreatorList(); });
 starredOnly.addEventListener('change', loadVideos);
 watchLaterOnly.addEventListener('change', loadVideos);

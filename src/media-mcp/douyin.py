@@ -2,7 +2,6 @@
 
 import asyncio
 import logging
-import os
 import time
 from typing import Optional
 
@@ -11,10 +10,9 @@ from playwright.async_api import Page, async_playwright
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
 import common
-from common import QR_IMAGE_PATH, _db
+from common import _db
 
 _log = logging.getLogger(__name__)
-STORAGE_STATE_PATH = common.DOUYIN_STORAGE_STATE_PATH
 
 DOUYIN_HOME = "https://www.douyin.com/"
 FOLLOW_FEED_URL = "https://www.douyin.com/follow"
@@ -49,6 +47,7 @@ _playwright = None
 _browser = None
 _context = None
 _login_page: Optional[Page] = None
+_login_qr: Optional[bytes] = None
 
 
 async def _get_context(fresh: bool):
@@ -58,7 +57,7 @@ async def _get_context(fresh: bool):
     (used to kick off a new login). fresh=False reuses the persisted
     storage_state (cookies) from a prior successful login.
     """
-    global _playwright, _browser, _context, _login_page
+    global _playwright, _browser, _context, _login_page, _login_qr
 
     if _playwright is None:
         _playwright = await async_playwright().start()
@@ -71,6 +70,7 @@ async def _get_context(fresh: bool):
         _browser = None
         _context = None
         _login_page = None
+        _login_qr = None
     if _browser is None:
         # --disable-blink-features=AutomationControlled trims the most
         # obvious automation fingerprint. This does NOT fix Douyin serving
@@ -100,8 +100,10 @@ async def _get_context(fresh: bool):
                 "(KHTML, like Gecko) Chrome/128.0.0.0 Safari/537.36"
             ),
         }
-        if not fresh and os.path.exists(STORAGE_STATE_PATH):
-            kwargs["storage_state"] = STORAGE_STATE_PATH
+        if not fresh:
+            state = common.get_browser_session("douyin")
+            if state is not None:
+                kwargs["storage_state"] = state
         _context = await _browser.new_context(**kwargs)
         await _context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -119,7 +121,7 @@ async def _get_context(fresh: bool):
 
 
 async def _login_status_impl() -> dict:
-    if not os.path.exists(STORAGE_STATE_PATH):
+    if not common.has_browser_session("douyin"):
         return {"logged_in": False, "reason": "no saved session"}
     async with _lock:
         ctx = await _get_context(fresh=False)
@@ -136,7 +138,9 @@ async def _login_status_impl() -> dict:
 
 
 async def _login_start_impl() -> dict:
+    global _login_qr
     async with _lock:
+        _login_qr = None
         ctx = await _get_context(fresh=True)
         page = await ctx.new_page()
         try:
@@ -153,7 +157,7 @@ async def _login_start_impl() -> dict:
 
 
 async def _login_start_on_page(page: Page) -> dict:
-    global _login_page
+    global _login_page, _login_qr
     await page.goto(DOUYIN_HOME, wait_until="domcontentloaded", timeout=30000)
 
     title = await page.title()
@@ -192,13 +196,17 @@ async def _login_start_on_page(page: Page) -> dict:
     # confirms the element exists, not that painting is done.
     qr_el = page.locator(QR_SELECTOR).first
     await page.wait_for_timeout(2500)
-    await qr_el.screenshot(path=QR_IMAGE_PATH)
+    _login_qr = await qr_el.screenshot()
     _login_page = page
-    return {"status": "qr_ready", "qr_image_path": QR_IMAGE_PATH}
+    return {"status": "qr_ready", "qr_image_url": "/api/login/qr.png"}
+
+
+def login_qr_image() -> Optional[bytes]:
+    return _login_qr
 
 
 async def _login_wait_impl(timeout_sec: int) -> dict:
-    global _login_page
+    global _login_page, _login_qr
     async with _lock:
         if _login_page is None:
             return {"status": "error", "message": "Call douyin_login_start first."}
@@ -208,7 +216,8 @@ async def _login_wait_impl(timeout_sec: int) -> dict:
         except PlaywrightTimeoutError:
             return {"status": "timeout", "message": "QR code was not scanned in time. Call douyin_login_start again for a fresh code."}
 
-        await page.context.storage_state(path=STORAGE_STATE_PATH)
+        common.save_browser_session("douyin", await page.context.storage_state())
+        _login_qr = None
         await page.close()
         _login_page = None
         return {"status": "success"}
@@ -217,17 +226,18 @@ async def _login_wait_impl(timeout_sec: int) -> dict:
 async def _login_poll_impl() -> dict:
     """Single, cheap check against the already-open login page (if any) —
     for UI polling, unlike _login_wait_impl this never blocks."""
-    global _login_page
+    global _login_page, _login_qr
     async with _lock:
         if _login_page is None:
-            return {"logged_in": os.path.exists(STORAGE_STATE_PATH), "in_progress": False}
+            return {"logged_in": common.has_browser_session("douyin"), "in_progress": False}
         page = _login_page
         try:
             found = await page.locator(LOGGED_IN_SELECTOR).count() > 0
         except Exception:
             found = False
         if found:
-            await page.context.storage_state(path=STORAGE_STATE_PATH)
+            common.save_browser_session("douyin", await page.context.storage_state())
+            _login_qr = None
             await page.close()
             _login_page = None
             return {"logged_in": True, "in_progress": False}
@@ -367,7 +377,7 @@ async def _scrape_creators(page) -> list[dict]:
 
 
 async def _run_sync(limit: int) -> dict:
-    if not os.path.exists(STORAGE_STATE_PATH):
+    if not common.has_browser_session("douyin"):
         return {"error": "Not logged in."}
 
     async with _lock:
@@ -535,7 +545,7 @@ async def _backfill_play_urls(limit: int = 50) -> dict:
     ~2-3s each) — capped by `limit` per call, safe to call repeatedly until
     none remain.
     """
-    if not os.path.exists(STORAGE_STATE_PATH):
+    if not common.has_browser_session("douyin"):
         return {"error": "Not logged in."}
 
     conn = _db()
@@ -576,7 +586,7 @@ async def _refresh_play_url(video_id: str) -> dict:
     different failure mode than "never had a play_url" but the player's
     generic error handler couldn't previously tell them apart.
     """
-    if not os.path.exists(STORAGE_STATE_PATH):
+    if not common.has_browser_session("douyin"):
         return {"error": "Not logged in."}
     async with _lock:
         ctx = await _get_context(fresh=False)
@@ -613,7 +623,7 @@ async def _unfollow_douyin_creator(video_id: str) -> dict:
     assuming success from a click not erroring) if the button never
     disappears afterward.
     """
-    if not os.path.exists(STORAGE_STATE_PATH):
+    if not common.has_browser_session("douyin"):
         return {"ok": False, "error": "Not logged in."}
 
     async with _lock:

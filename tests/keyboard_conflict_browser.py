@@ -32,7 +32,7 @@ def main():
 
         def serve(route):
             if route.request.url == "http://myfollows.test/":
-                route.fulfill(content_type="text/html", body=(ROOT / "web/ui.html").read_text())
+                route.fulfill(content_type="text/html", body=(ROOT / "src/web/ui.html").read_text())
             else:
                 route.fulfill(content_type="application/json", body=json.dumps({
                     "videos": [], "creators": [], "logged_in": True, "label_categories": ["frontend"],

@@ -19,7 +19,7 @@ class TestConnection(sqlite3.Connection):
 
 class FeedPaginationTests(unittest.TestCase):
     def setUp(self):
-        tree = ast.parse((ROOT / 'shared/common.py').read_text())
+        tree = ast.parse((ROOT / 'src/web/common.py').read_text())
         self.columns = ast.literal_eval(next(n.value for n in tree.body if isinstance(n, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == '_VIDEO_COLUMNS' for t in n.targets)))
         self.conn = sqlite3.connect(':memory:', factory=TestConnection)
@@ -34,11 +34,11 @@ class FeedPaginationTests(unittest.TestCase):
                               (f'{i:03}', 'youtube' if i % 2 else 'douyin', 'Straße %_ video' if i == 0 else f'Video {i}',
                                'Alpha' if i % 3 else 'Beta', None if i < 3 else '2026-11-16T12:00:00',
                                i % 2, i % 2, 'ai_tech' if i % 2 else 'english'))
-        tree = ast.parse((ROOT / 'web/server.py').read_text())
+        tree = ast.parse((ROOT / 'src/web/server.py').read_text())
         route = next(n for n in tree.body if isinstance(n, ast.AsyncFunctionDef) and n.name == 'api_videos')
         route.decorator_list = []
         scope = dict(Request=object, Response=object, base64=base64, binascii=binascii, json=json,
-                     _VIDEO_COLUMNS=self.columns, LABEL_CATEGORIES={'ai_tech': 'AI', 'english': 'English'},
+                     _VIDEO_COLUMNS=self.columns,
                      _db=lambda: self.conn, _json_gz=lambda request, payload: payload,
                      JSONResponse=lambda payload, status_code=200: SimpleNamespace(payload=payload, status_code=status_code))
         exec(compile(ast.Module(body=[route], type_ignores=[]), '<feed-test>', 'exec'), scope)

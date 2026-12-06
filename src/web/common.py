@@ -4,85 +4,26 @@ two platform modules — server.py wires MCP tools/routes for both, so it
 must import youtube.py, which in turn needs the DB helpers here.
 """
 
+from contextlib import closing
 import datetime
+import json
 import os
+from pathlib import Path
 import sqlite3
 from typing import Optional
 
-DATA_DIR = os.getenv("DATA_DIR", "/data")
-DB_PATH = os.path.join(DATA_DIR, "videos.db")
+import runtime
 
-DOUYIN_STORAGE_STATE_PATH = os.path.join(DATA_DIR, "storage_state.json")
-YOUTUBE_STORAGE_STATE_PATH = os.path.join(DATA_DIR, "youtube_storage_state.json")
-QR_IMAGE_PATH = os.path.join(DATA_DIR, "qrcode.png")
-
-os.makedirs(DATA_DIR, exist_ok=True)
+DB_PATH = runtime.configured_db_path()
 
 _VIDEO_COLUMNS = [
     "id", "platform", "url", "title", "user", "published_at", "content",
-    "thumbnail_url", "play_url", "filtered_category", "watched", "fetched_at",
+    "thumbnail_url", "play_url", "watched", "fetched_at",
     "interest_score", "labels", "starred", "watch_later",
 ]
 
-# Content filters (user preference, 2026-07-28): hide videos primarily about
-# these topics from the default UI view. Keyword match on title+content,
-# case-insensitive, applies across all platforms. Edit to add/remove categories.
-FILTER_CATEGORIES: dict[str, list[str]] = {
-    "drawing": ["绘画", "画画", "美术", "手绘", "素描", "水彩", "马克笔", "临摹", "画笔",
-                "drawing tutorial", "painting tutorial", "sketch tutorial"],
-    "gym": ["健身", "胸肌", "背肌", "腹肌", "深蹲", "卧推", "撸铁", "增肌", "训练动作",
-            "workout", "gym "],
-}
-
-
-def _classify_filter(title: str, content: str) -> Optional[str]:
-    text = f"{title} {content}".lower()
-    for category, keywords in FILTER_CATEGORIES.items():
-        for kw in keywords:
-            if kw.lower() in text:
-                return category
-    return None
-
-
-# Interest labels (user preference, 2026-07-29): unlike FILTER_CATEGORIES
-# these don't hide anything — they're informational tags used to mark and
-# later recommend videos. A video can match multiple categories (unlike
-# _classify_filter's single-category early-return), so this returns a list.
-LABEL_CATEGORIES: dict[str, list[str]] = {
-    "ai_tech": ["人工智能", "大模型", "大语言模型", "chatgpt", "claude", "gpt-", "llm",
-                "transformer", " ai ", "#ai", "ai泡沫", "ai agent", "科技新闻"],
-    "programming": ["前端", "后端", "程序员", "算法", "leetcode", "数据结构", "编程",
-                    "javascript", "python", " java", "代码", "开发工程师",
-                    "postgres", "devops", "code review", "database", "software engineer"],
-    "english_learning": ["英语", "雅思", "口语", "听力", "语法", "外教", "english learning",
-                         "ielts", "b1 listening", "vocabulary"],
-    "psychology": ["认知", "思维", "人生感悟", "心理", "情绪", "拖延", "自我提升", "本质"],
-    "relationships": ["npd", "自恋型人格障碍", "有毒关系", "亲密关系", "回避型",
-                      "toxic relationship", "narcissist"],
-    "financial": ["股票", "财经", "经济", "债务", "投资", "基金", "通胀", "gdp",
-                  "stock market", "economy", "隐性债务", "理财", "收入划分", "月入"],
-    "math_science": ["数学", "数学思维", "科普", "物理", "化学", "天文学", "猜想", "math",
-                     "science", "physics"],
-    "explainer": ["讲解", "解读", "拆解", "原理", "是如何工作的", "how it works", "explained",
-                  "深度解析", "全预览"],
-    "fitness": ["hiit", "燃脂", "腹肌", "腹部训练", "核心力量", "瘦腰", "暴汗", "站立训练",
-                "有氧运动"],
-    "news": ["国际局势", "美军", "战争", "空袭", "反击", "military", "breaking news"],
-    "relaxation": ["白噪音", "助眠", "雨声", "催眠", "解压", "white noise", "rain sounds",
-                   "insomnia"],
-}
-
-
-def _classify_labels(title: str, content: str) -> list[str]:
-    text = f"{title} {content}".lower()
-    return [
-        category
-        for category, keywords in LABEL_CATEGORIES.items()
-        if any(kw.lower() in text for kw in keywords)
-    ]
-
-
 def _db() -> sqlite3.Connection:
+    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
     try:
         with conn:
@@ -94,7 +35,79 @@ def _db() -> sqlite3.Connection:
     return conn
 
 
+def get_browser_session(platform: str) -> Optional[dict]:
+    with closing(_db()) as conn:
+        row = conn.execute(
+            "SELECT state FROM browser_sessions WHERE platform = ?", (platform,)
+        ).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def has_browser_session(platform: str) -> bool:
+    with closing(_db()) as conn:
+        return conn.execute(
+            "SELECT 1 FROM browser_sessions WHERE platform = ?", (platform,)
+        ).fetchone() is not None
+
+
+def save_browser_session(platform: str, state: dict) -> None:
+    with closing(_db()) as conn, conn:
+        os.chmod(DB_PATH, 0o600)
+        conn.execute(
+            """INSERT INTO browser_sessions (platform, state) VALUES (?, ?)
+               ON CONFLICT(platform) DO UPDATE SET state = excluded.state""",
+            (platform, json.dumps(state)),
+        )
+
+
+def migrate_browser_sessions() -> list[str]:
+    """Import legacy snapshots with the app stopped, then remove verified copies."""
+    pending = []
+    for platform, filename in (
+        ("douyin", "storage_state.json"),
+        ("youtube", "youtube_storage_state.json"),
+    ):
+        path = DB_PATH.parent / filename
+        try:
+            state = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(state, dict) or not all(
+                isinstance(state.get(key), list) for key in ("cookies", "origins")
+            ):
+                raise ValueError
+        except FileNotFoundError:
+            continue
+        except ValueError:
+            raise ValueError(f"Invalid browser storage state in {filename}") from None
+        pending.append((platform, path, state))
+
+    if not pending:
+        return []
+
+    with closing(_db()) as conn, conn:
+        os.chmod(DB_PATH, 0o600)
+        for platform, path, state in pending:
+            conn.execute(
+                "INSERT OR IGNORE INTO browser_sessions (platform, state) VALUES (?, ?)",
+                (platform, json.dumps(state)),
+            )
+            stored, = conn.execute(
+                "SELECT state FROM browser_sessions WHERE platform = ?", (platform,)
+            ).fetchone()
+            if json.loads(stored) != state:
+                raise ValueError(f"Saved {platform} session differs from {path.name}")
+
+    for _, path, _ in pending:
+        path.unlink(missing_ok=True)
+    return [platform for platform, _, _ in pending]
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS browser_sessions (
+            platform TEXT NOT NULL PRIMARY KEY CHECK (platform IN ('douyin', 'youtube')),
+            state TEXT NOT NULL
+        )
+    """)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS videos (
@@ -107,7 +120,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             content TEXT,
             thumbnail_url TEXT,
             play_url TEXT,
-            filtered_category TEXT,
             watched INTEGER NOT NULL DEFAULT 0,
             fetched_at TEXT,
             interest_score INTEGER,
@@ -247,18 +259,16 @@ def upsert_videos(videos: list[dict], platform: str) -> tuple[int, int]:
 
     now = datetime.datetime.now().isoformat(timespec="seconds")
     for v in videos:
-        category = _classify_filter(v.get("title", ""), v.get("content", ""))
-        labels = ",".join(_classify_labels(v.get("title", ""), v.get("content", "")))
         conn.execute(
             "INSERT INTO videos "
-            "(id, platform, url, title, user, published_at, content, thumbnail_url, play_url, filtered_category, watched, fetched_at, labels) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) "
+            "(id, platform, url, title, user, published_at, content, thumbnail_url, play_url, watched, fetched_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "play_url = COALESCE(NULLIF(excluded.play_url, ''), play_url), "
             "thumbnail_url = COALESCE(NULLIF(excluded.thumbnail_url, ''), thumbnail_url)",
             (
                 v["id"], platform, v["url"], v["title"], v["user"], v["published_at"],
-                v["content"], v.get("thumbnail_url", ""), v.get("play_url", ""), category, now, labels,
+                v["content"], v.get("thumbnail_url", ""), v.get("play_url", ""), now,
             ),
         )
     conn.commit()

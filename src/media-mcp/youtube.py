@@ -8,9 +8,8 @@ login can't be fully headless/self-service. Instead:
   docker-compose's /tmp/.X11-unix mount — see docker-compose.yml), so a
   real Chromium window pops up on the desktop itself, same as any other
   app window. The user drives it themselves. Once they finish signing in
-  (including any 2FA/passkey prompt), the session cookies are saved to
-  youtube_storage_state.json and reused headlessly from then on, same as
-  Douyin's storage_state.json. This only works because the container
+  (including any 2FA/passkey prompt), the browser session is saved in SQLite
+  and reused headlessly, as with Douyin. This only works because the container
   always runs on the same machine as the desktop it pops up on — a
   headless remote host would need a different approach (real OAuth,
   most likely).
@@ -115,8 +114,10 @@ async def _get_headless_context(fresh: bool):
             "viewport": {"width": 1280, "height": 900},
             "user_agent": _USER_AGENT,
         }
-        if not fresh and os.path.exists(common.YOUTUBE_STORAGE_STATE_PATH):
-            kwargs["storage_state"] = common.YOUTUBE_STORAGE_STATE_PATH
+        if not fresh:
+            state = common.get_browser_session("youtube")
+            if state is not None:
+                kwargs["storage_state"] = state
         _headless_context = await _headless_browser.new_context(**kwargs)
         await _headless_context.add_init_script(
             "Object.defineProperty(navigator, 'webdriver', {get: () => undefined})"
@@ -155,12 +156,7 @@ async def _get_headed_context():
 
 
 async def reload_session() -> dict:
-    """Discards the cached headless context so the next call re-reads
-    youtube_storage_state.json from disk. Needed after re-importing cookies
-    (see scripts/import_youtube_cookies.py) — _get_headless_context only
-    loads storage_state once per process lifetime otherwise (fresh=False
-    reuses whatever context already exists), so without this an import
-    would silently have no effect until the container restarts."""
+    """Discard the cached context so the next call loads the SQLite session."""
     global _headless_context
     async with _headless_lock:
         if _headless_context is not None:
@@ -170,7 +166,7 @@ async def reload_session() -> dict:
 
 
 async def login_status() -> dict:
-    if not os.path.exists(common.YOUTUBE_STORAGE_STATE_PATH):
+    if not common.has_browser_session("youtube"):
         return {"logged_in": False, "reason": "no saved session"}
     async with _headless_lock:
         ctx = await _get_headless_context(fresh=False)
@@ -206,14 +202,14 @@ async def login_poll() -> dict:
     global _login_page, _headed_context
     async with _headed_lock:
         if _login_page is None:
-            return {"logged_in": os.path.exists(common.YOUTUBE_STORAGE_STATE_PATH), "in_progress": False}
+            return {"logged_in": common.has_browser_session("youtube"), "in_progress": False}
         page = _login_page
         try:
             found = await page.locator(LOGGED_IN_SELECTOR).count() > 0
         except Exception:
             found = False
         if found:
-            await page.context.storage_state(path=common.YOUTUBE_STORAGE_STATE_PATH)
+            common.save_browser_session("youtube", await page.context.storage_state())
             await _headed_context.close()
             _headed_context = None
             _login_page = None
@@ -232,7 +228,7 @@ async def login_wait(timeout_sec: int) -> dict:
         except PlaywrightTimeoutError:
             return {"status": "timeout", "message": "Login was not completed in time."}
 
-        await page.context.storage_state(path=common.YOUTUBE_STORAGE_STATE_PATH)
+        common.save_browser_session("youtube", await page.context.storage_state())
         await _headed_context.close()
         _headed_context = None
         _login_page = None
@@ -400,7 +396,7 @@ async def _scrape_following(page) -> list[dict]:
 
 
 async def sync(limit: int = 30) -> dict:
-    if not os.path.exists(common.YOUTUBE_STORAGE_STATE_PATH):
+    if not common.has_browser_session("youtube"):
         return {"error": "Not logged in."}
 
     async with _headless_lock:
@@ -563,7 +559,7 @@ async def unsubscribe(video_id: str) -> dict:
     the channel is still listed there afterward, rather than assuming
     success from a click not erroring.
     """
-    if not os.path.exists(common.YOUTUBE_STORAGE_STATE_PATH):
+    if not common.has_browser_session("youtube"):
         return {"ok": False, "error": "Not logged in."}
 
     async with _headless_lock:

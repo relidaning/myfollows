@@ -10,6 +10,7 @@ import httpx
 
 import common
 import runtime
+import sync_state
 
 _log = logging.getLogger(__name__)
 _SCHEMA = {
@@ -55,7 +56,7 @@ def backfill_idle():
     with _sync_lock:
         return (_active_syncs == 0
                 and time.monotonic() - _last_sync >= runtime.SUMMARY_IDLE_SECONDS
-                and not runtime.sync_jobs.snapshot()["running"])
+                and not sync_state.sync_jobs.snapshot()["running"])
 
 
 def next_backfill():
@@ -167,7 +168,7 @@ def run_worker(call_tool):
     with httpx.Client(timeout=runtime.SUMMARY_TIMEOUT, trust_env=False) as client:
         while True:
             try:
-                if runtime.sync_jobs.snapshot()["running"]:
+                if sync_state.sync_jobs.snapshot()["running"]:
                     time.sleep(10)
                     continue
                 video = next_video()

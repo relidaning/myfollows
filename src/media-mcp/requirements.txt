@@ -1,0 +1,2 @@
+-r ../web/requirements-base.txt
+playwright==1.47.0
