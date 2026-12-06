@@ -1,9 +1,10 @@
-"""Process new feed items with a single local Ollama worker."""
+"""Summarize new and historical feed items with a single local Ollama worker."""
 import asyncio
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 import logging
 import time
+import threading
 
 import httpx
 
@@ -32,6 +33,48 @@ def next_video():
         """).fetchone()
 
 
+_sync_lock = threading.Lock()
+_active_syncs = 0
+_last_sync = time.monotonic()
+
+
+@contextmanager
+def sync_activity():
+    global _active_syncs, _last_sync
+    with _sync_lock:
+        _active_syncs += 1
+    try:
+        yield
+    finally:
+        with _sync_lock:
+            _active_syncs -= 1
+            _last_sync = time.monotonic()
+
+
+def backfill_idle():
+    with _sync_lock:
+        return (_active_syncs == 0
+                and time.monotonic() - _last_sync >= runtime.SUMMARY_IDLE_SECONDS
+                and not runtime.sync_jobs.snapshot()["running"])
+
+
+def next_backfill():
+    """Queue one historical or previously unsuccessful video on demand."""
+    with closing(common._db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute("""
+            SELECT v.id, v.platform, v.title, v.content, COALESCE(s.attempts, 0)
+            FROM videos AS v LEFT JOIN video_summaries AS s ON s.video_id = v.id
+            WHERE s.video_id IS NULL
+               OR (s.status IN ('backfill', 'unavailable', 'failed') AND s.retry_at <= unixepoch())
+            ORDER BY (s.video_id IS NULL) DESC, COALESCE(v.published_at, '') DESC, v.id DESC
+            LIMIT 1
+        """).fetchone()
+        if row is not None:
+            conn.execute("INSERT OR IGNORE INTO video_summaries(video_id, status) VALUES (?, 'backfill')", (row[0],))
+        return row
+
+
 def store_result(video_id, status, *, source=None, summary=None, tags=None, retry=0):
     with closing(common._db()) as conn, conn:
         conn.execute("""
@@ -49,8 +92,9 @@ def get_summary(video_id):
             SELECT status, source, summary, tags, model
             FROM video_summaries WHERE video_id = ?
         """, (video_id,)).fetchone()
-    if row is None:
-        return {"status": "unavailable"}
+        if row is None:
+            exists = conn.execute("SELECT 1 FROM videos WHERE id = ?", (video_id,)).fetchone()
+            return {"status": "backfill" if exists and runtime.SUMMARY_ENABLED else "unavailable"}
     status, source, summary, tags, model = row
     return {"status": status, "source": source, "summary": summary,
             "tags": json.loads(tags or "[]"), "model": model}
@@ -89,7 +133,7 @@ def summarize(client, title, text, source):
     return summary, list(dict.fromkeys(tag.strip() for tag in tags))
 
 
-def process(client, video, call_tool):
+def process(client, video, call_tool, *, backfill=False):
     video_id, platform, title, content, attempts = video
     title = title or ""
     started = time.monotonic()
@@ -104,16 +148,17 @@ def process(client, video, call_tool):
             source = "description"
         if not text.strip() or text.strip() == title.strip():
             status = 'unavailable'
-            store_result(video_id, status)
+            store_result(video_id, status, retry=7 * 86400)
         else:
             summary, tags = summarize(client, title, text, source)
             store_result(video_id, status, source=source, summary=summary, tags=tags)
     except Exception as exc:
-        status = 'failed' if attempts >= 4 else 'pending'
-        store_result(video_id, status, retry=min(3600, 60 * 2 ** attempts))
+        status = 'failed' if attempts >= 4 else ('backfill' if backfill else 'pending')
+        retry = 86400 if status == 'failed' else 60 * 2 ** attempts
+        store_result(video_id, status, retry=retry)
         _log.warning("Summary attempt failed (%s)", type(exc).__name__)
     _log.info("summary_operation %s", json.dumps({
-        "platform": platform, "status": status, "duration_seconds": round(time.monotonic() - started, 3),
+        "platform": platform, "status": status, "backfill": backfill, "duration_seconds": round(time.monotonic() - started, 3),
     }))
 
 
@@ -122,9 +167,16 @@ def run_worker(call_tool):
     with httpx.Client(timeout=runtime.SUMMARY_TIMEOUT, trust_env=False) as client:
         while True:
             try:
+                if runtime.sync_jobs.snapshot()["running"]:
+                    time.sleep(10)
+                    continue
                 video = next_video()
+                backfill = False
+                if video is None and backfill_idle():
+                    video = next_backfill()
+                    backfill = True
                 if video is not None:
-                    process(client, video, call_tool)
+                    process(client, video, call_tool, backfill=backfill)
                     time.sleep(1)
                     continue
             except Exception:

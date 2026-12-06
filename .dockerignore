@@ -3,9 +3,11 @@
 !web/*.py
 !web/*.html
 !web/requirements.txt
-!douyin-mcp/
-!douyin-mcp/*.py
-!douyin-mcp/requirements.txt
+!web/pwa/
+!web/pwa/*
+!media-mcp/
+!media-mcp/*.py
+!media-mcp/requirements.txt
 !shared/
 !shared/*.py
 !shared/*.ini

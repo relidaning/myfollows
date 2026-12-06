@@ -16,7 +16,8 @@ import uvicorn
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 from starlette.applications import Starlette
-from starlette.routing import Route
+from starlette.routing import Mount, Route
+from starlette.staticfiles import StaticFiles
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
@@ -27,7 +28,8 @@ from common import LABEL_CATEGORIES, QR_IMAGE_PATH, _VIDEO_COLUMNS, _classify_la
 
 _log = logging.getLogger(__name__)
 UI_HTML_PATH = os.path.join(os.path.dirname(__file__), "ui.html")
-routes = []
+PWA_DIR = os.path.join(os.path.dirname(__file__), "pwa")
+routes = [Mount("/pwa", app=StaticFiles(directory=PWA_DIR))]
 
 
 def route(path, methods):
@@ -59,6 +61,12 @@ async def tool_error(request, exc):
 
 # (mtime_ns, raw bytes, gzipped bytes) of ui.html — see ui_index.
 _ui_cache: Optional[tuple[int, bytes, bytes]] = None
+
+
+@route("/service-worker.js", methods=["GET"])
+async def service_worker(request: Request) -> Response:
+    return FileResponse(os.path.join(PWA_DIR, "service-worker.js"),
+                        media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
 
 @route("/", methods=["GET"])
@@ -123,7 +131,8 @@ async def api_login_qr(request: Request) -> Response:
 @route("/api/sync", methods=["POST"])
 async def api_sync(request: Request) -> Response:
     limit = int(request.query_params.get("limit", "30"))
-    return JSONResponse(await call_tool("douyin_sync_feed", limit=limit))
+    with summaries.sync_activity():
+        return JSONResponse(await call_tool("douyin_sync_feed", limit=limit))
 
 
 @route("/api/backfill", methods=["POST"])
@@ -163,7 +172,8 @@ async def api_youtube_reload_session(request: Request) -> Response:
 @route("/api/youtube/sync", methods=["POST"])
 async def api_youtube_sync(request: Request) -> Response:
     limit = int(request.query_params.get("limit", "30"))
-    return JSONResponse(await call_tool("youtube_sync_feed", limit=limit))
+    with summaries.sync_activity():
+        return JSONResponse(await call_tool("youtube_sync_feed", limit=limit))
 
 
 # Below this size gzip's saving isn't worth the CPU.
@@ -244,6 +254,13 @@ async def api_videos(request: Request) -> Response:
         # of a different label name.
         conditions.append("(',' || v.labels || ',') LIKE ?")
         params.append(f"%,{label_param},%")
+    ai_label = request.query_params.get('ai_label', '').strip().casefold()
+    if ai_label:
+        conditions.append("""EXISTS (
+            SELECT 1 FROM video_summaries AS s, json_each(s.tags) AS tag
+            WHERE s.video_id = v.id AND s.status = 'ready' AND CASEFOLD(tag.value) = ?
+        )""")
+        params.append(ai_label)
     if search:
         conditions.append("""(INSTR(CASEFOLD(v.title), ?) > 0
             OR INSTR(CASEFOLD(v.user), ?) > 0

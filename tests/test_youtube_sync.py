@@ -5,7 +5,7 @@ from pathlib import Path
 import unittest
 from unittest.mock import AsyncMock, MagicMock
 
-SOURCE = Path(__file__).resolve().parents[1] / 'douyin-mcp/youtube.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'media-mcp/youtube.py'
 
 
 class BrowserError(Exception):

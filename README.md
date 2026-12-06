@@ -10,8 +10,8 @@ any other LLM at runtime.
 
 - **web** serves the browser UI and REST API using Starlette and Uvicorn
   (`web/server.py`). It listens on `0.0.0.0:8082` and owns scheduled sync.
-- **douyin-mcp** serves MCP on `127.0.0.1:8085/mcp`
-  (`douyin-mcp/mcp_server.py`). The web service calls its tools for Douyin
+- **media-mcp** serves MCP on `127.0.0.1:8085/mcp`
+  (`media-mcp/mcp_server.py`). The web service calls its tools for Douyin
   and YouTube browser operations. The MCP process owns both browser sessions.
 - **The web UI at `http://localhost:8082/` is the whole app.** It shows a
   thumbnail grid of videos from both platforms (filterable by platform or
@@ -156,7 +156,7 @@ Reads are limited to 31 days and 8 MiB per day. The report contains aggregate
 metrics and never includes raw log lines.
 
 The UI, REST API, and scheduler live in `web/`. The MCP server and browser
-adapters live in `douyin-mcp/`. Each service has its own Dockerfile and uses
+adapters live in `media-mcp/`. Each service has its own Dockerfile and uses
 the database code, runtime helpers, and settings in `shared/`.
 Maintenance commands live in `scripts/`, checks in `tests/`, and mutable
 data in the ignored `data/` and `logs/` directories.
@@ -166,7 +166,7 @@ viewer state. Only the web process runs the scheduler.
 
 | Role | Implementation / source of truth | Replacement boundary |
 | --- | --- | --- |
-| HTTP and MCP | Starlette/Uvicorn in `web/server.py`, FastMCP in `douyin-mcp/mcp_server.py` | Preserve the REST and MCP contracts when replacing either server. |
+| HTTP and MCP | Starlette/Uvicorn in `web/server.py`, FastMCP in `media-mcp/mcp_server.py` | Preserve the REST and MCP contracts when replacing either server. |
 | Platform collection | Playwright, `douyin.py` / `youtube.py` | Selector/API changes require adapter code and live verification; session formats are browser-specific. |
 | Storage | SQLite, `shared/common.py`, `DATA_DIR` | A database engine change needs SQL/schema adaptation and explicit data migration. |
 | Playback/UI | Native video, YouTube iframe, `ui.html` | A provider change needs player/event integration; changing a URL alone is insufficient. |
@@ -179,21 +179,42 @@ python3 -m unittest discover -s tests -v
 node tests/playback.test.cjs
 ```
 
+## Install MyFollows as an app
+
+Open MyFollows in Chrome or Edge and use the browser's **Install** action.
+On iPhone or iPad, open the site in Safari and choose **Share → Add to Home Screen**.
+Use `http://localhost:8082/` on the server itself. On another device, serve
+MyFollows through a reverse proxy with a certificate trusted by that device
+and open the proxy's HTTPS address. A plain HTTP WireGuard IP can serve the
+website but cannot activate the service worker.
+
+With the service worker installed, launching while disconnected shows a
+reconnect screen. Feed data, account actions, and playback require access
+to the server.
+
 ## Local video summaries
 
-New feed entries are queued automatically. The web worker uses local Ollama
-with `qwen3.5:4b`. YouTube uses captions when the player exposes a readable
-track and falls back to the description. Douyin currently uses its post
-description. Items with no additional source text are skipped. Long captions
-are sampled across the video. Existing entries are not automatically backfilled.
+Click **Sync** to check for new videos immediately. Startup and scheduled
+syncs also queue newly saved videos automatically. New videos have priority.
+When the live feed sync is idle, the web worker also works through older or
+unsummarized videos one at a time, starting with the most recent historical
+entries. It waits 30 seconds after sync finishes before starting backfill.
+An attempt already running can finish when a sync begins.
 
-Open **AI summary** in the player to see the summary, source, and suggested
-tags. Feed search includes suggested tags. Manual tags and keyword filters
-are independent of model output. The SQLite queue survives restarts and
-retries transient failures without blocking feed sync.
+The worker uses local Ollama with `qwen3.5:4b`. YouTube uses captions when
+the player exposes a readable track and falls back to the description.
+Douyin uses its post description. Items without usable source text are
+rechecked weekly. Model and retrieval failures back off before retrying.
+Long captions are sampled across the video.
 
-Configure `SUMMARY_ENABLED`, `SUMMARY_MODEL`, `SUMMARY_TIMEOUT_SECONDS`, and
-`OLLAMA_URL` through `shared/settings.ini` or environment overrides. Generate
+Open **AI summary** in the player to see the summary, source, and AI labels.
+Click an AI label to filter the feed by that exact label. Feed search also
+includes AI labels. Manual labels and keyword filters are independent
+of model output. The SQLite queue survives restarts.
+
+Configure `SUMMARY_ENABLED`, `SUMMARY_IDLE_SECONDS`, `SUMMARY_MODEL`,
+`SUMMARY_TIMEOUT_SECONDS`, and `OLLAMA_URL` through `shared/settings.ini`
+or environment overrides. Generate
 an attempt and latency report from the daily UTC logs:
 
 ```bash
@@ -297,7 +318,7 @@ YouTube's DOM likely changed — inspect
 `https://www.youtube.com/feed/subscriptions` with devtools and update
 `VIDEO_CARD_SELECTOR`/`_scrape_subscriptions` in `youtube.py`.
 
-## MCP tools (douyin-mcp)
+## MCP tools (media-mcp)
 
 The web service calls these tools for login and sync. To use them from
 Claude Code on the same host, configure `http://127.0.0.1:8085/mcp` in the
@@ -476,7 +497,7 @@ UI's default view (still in the DB, visible via "Show filtered"):
 
 Implemented as a keyword match in `_classify_filter` / `FILTER_CATEGORIES`
 in `server.py` (title+content, case-insensitive) — deterministic, since
-sync happens from the UI's "Sync now" button, not via per-video LLM
+sync happens from the UI's "Sync" button, not via per-video LLM
 judgment. When adding/removing a category, edit `FILTER_CATEGORIES` and
 rebuild (`docker compose up -d --build`).
 

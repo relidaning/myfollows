@@ -8,6 +8,9 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="MyFollows">
 <title>MyFollows</title>
+<link rel="manifest" href="/pwa/manifest.webmanifest">
+<link rel="icon" href="/pwa/icon-192.png" type="image/png">
+<link rel="apple-touch-icon" href="/pwa/icon-180.png">
 <script>
 // Register before page scripts: Space belongs to the app while its player
 // is open. Capture at window level also precedes document-level extension
@@ -430,6 +433,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     background: linear-gradient(to top, rgba(0,0,0,0.85), rgba(0,0,0,0.45) 65%, transparent);
     display: flex; flex-direction: column; gap: 4px;
   }
+  #playerSummaryTags button { margin: 2px 4px; font: inherit; }
   #playerTitleRow, #playerLink, #playerChannelRow { width: 100%; max-width: 640px; }
   #playerTitleRow .title {
     font-size: clamp(15px, 4.2vw, 20px); font-weight: 700; -webkit-line-clamp: 3; min-height: 0;
@@ -1130,10 +1134,31 @@ async function loadPlayerSummary(videoId, generation) {
     const response = await fetch(`/api/videos/${encodeURIComponent(videoId)}/summary`);
     if (!response.ok) return;
     const result = await response.json();
-    if (generation !== playbackGeneration || currentVideo?.id !== videoId || !result.summary) return;
-    document.getElementById('playerSummaryText').textContent = result.summary;
-    document.getElementById('playerSummaryTags').textContent =
-      [`Based on ${result.source}`, ...(result.tags || [])].join(' · ');
+    if (generation !== playbackGeneration || currentVideo?.id !== videoId) return;
+    const description = document.getElementById('playerSummaryText');
+    const labels = document.getElementById('playerSummaryTags');
+    labels.replaceChildren();
+    if (!result.summary) {
+      const message = {
+        pending: 'Queued for summarization.',
+        backfill: 'Queued for summarization when sync is idle.',
+        failed: 'Summarization failed. MyFollows will retry later.',
+      }[result.status];
+      if (message) {
+        description.textContent = message;
+        section.hidden = false;
+      }
+      return;
+    }
+    description.textContent = result.summary;
+    labels.replaceChildren(document.createTextNode(`Based on ${result.source} `));
+    for (const label of result.tags || []) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = label;
+      button.addEventListener('click', () => filterByAiLabel(label));
+      labels.appendChild(button);
+    }
     section.hidden = false;
   } catch {}
 }
@@ -1251,6 +1276,17 @@ function queuePlayerSave(v) {
     if (currentVideo?.id === id) playerTagStatus.textContent = 'Could not save. Press Enter to retry.';
   });
   return saving;
+}
+
+function filterByAiLabel(label) {
+  labelFilter.querySelector('[data-ai-label]')?.remove();
+  const option = document.createElement('option');
+  option.dataset.aiLabel = label;
+  option.textContent = `AI: ${label}`;
+  labelFilter.appendChild(option);
+  option.selected = true;
+  closePlayer();
+  loadVideos();
 }
 
 function rememberLabelCategories(labels) {
@@ -2172,7 +2208,9 @@ function makeFeedParams() {
   if (showUnlisted.checked) params.set('show_unlisted', 'true');
   if (activeUser) params.set('user', activeUser);
   if (platformFilter.value) params.set('platform', platformFilter.value);
-  if (labelFilter.value) params.set('label', labelFilter.value);
+  const aiLabel = labelFilter.selectedOptions[0]?.dataset.aiLabel;
+  if (aiLabel) params.set('ai_label', aiLabel);
+  else if (labelFilter.value) params.set('label', labelFilter.value);
   if (starredOnly.checked) params.set('starred', 'true');
   if (watchLaterOnly.checked) params.set('watch_later', 'true');
   if (searchBox.value.trim()) params.set('q', searchBox.value.trim());
@@ -2551,6 +2589,13 @@ pollSyncStatus();
     scheduleLoginPoll();
   }
 })();
+</script>
+<script>
+if (window.isSecureContext && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/service-worker.js').catch(error => {
+    console.warn('MyFollows offline setup failed', error);
+  });
+}
 </script>
 </body>
 </html>

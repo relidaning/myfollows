@@ -2,7 +2,7 @@
 """Imports YouTube/Google session cookies from the local Chrome profile into
 data/youtube_storage_state.json, so the container can reuse an
 already-logged-in session instead of driving a fresh interactive login
-window (see douyin-mcp/youtube.py). Run this on the host (not in the
+window (see media-mcp/youtube.py). Run this on the host (not in the
 container) — it needs the host's Chrome profile and OS keyring.
 
 Chrome (Linux) encrypts cookie values with AES-128-CBC. The key is derived

@@ -84,6 +84,8 @@ class FeedPaginationTests(unittest.TestCase):
         self.conn.execute("INSERT INTO video_summaries VALUES (?, ?, ?)",
                           ('000', 'ready', json.dumps(['LoRA'])))
         self.assertEqual([v['id'] for v in self.page(limit='50', q='lora')['videos']], ['000'])
+        self.assertEqual([v['id'] for v in self.page(limit='50', ai_label='lora')['videos']], ['000'])
+        self.assertEqual(self.page(limit='50', ai_label='lor')['videos'], [])
 
     def test_filters_and_hidden_creators(self):
         params = dict(limit='50', platform='youtube', user='Alpha', label='ai_tech', starred='true', watch_later='true')
