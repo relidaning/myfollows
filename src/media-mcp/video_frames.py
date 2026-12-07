@@ -3,6 +3,8 @@ import base64
 
 from playwright.async_api import TimeoutError as PlaywrightTimeoutError
 
+from common import summary_frame_times
+
 
 async def capture_frames(page, selector):
     try:
@@ -20,7 +22,7 @@ async def capture_frames(page, selector):
     video = handle.as_element()
     duration = await video.evaluate("video => { video.pause(); return video.duration; }")
     frames = []
-    for fraction in (0.12, 0.42, 0.72, 0.90):
+    for timestamp in summary_frame_times(duration):
         seeked = await video.evaluate("""(video, time) => new Promise(resolve => {
             if (Math.abs(video.currentTime - time) < 0.05 && !video.seeking) {
                 resolve(true);
@@ -35,7 +37,7 @@ async def capture_frames(page, selector):
             const timeout = setTimeout(() => finish(false), 2500);
             video.addEventListener('seeked', onSeeked);
             video.currentTime = time;
-        })""", duration * fraction)
+        })""", timestamp)
         if not seeked:
             continue
         try:

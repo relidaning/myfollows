@@ -1,5 +1,4 @@
 """MyFollows web UI, REST API, and scheduled sync."""
-
 import asyncio
 import base64
 import binascii
@@ -243,11 +242,13 @@ async def api_videos(request: Request) -> Response:
         f"COALESCE(cr.unlisted, 0), {_HAS_SUMMARY_SQL} "
         "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user"
     )
-    conditions = []
+    conditions = ["v.playback_skipped = 0"]
     params: list = []
     if watched_param is not None:
         conditions.append("v.watched = ?")
         params.append(1 if watched_param == "true" else 0)
+    if request.query_params.get("needs_review") == "true":
+        conditions.append("(v.watched = 0 OR v.interest_score IS NULL)")
     if not show_unlisted:
         conditions.append("COALESCE(cr.unlisted, 0) = 0")
     if user_param:
@@ -260,6 +261,8 @@ async def api_videos(request: Request) -> Response:
         conditions.append("v.starred = 1")
     if watch_later_param == "true":
         conditions.append("v.watch_later = 1")
+    if request.query_params.get("has_summary") == "true":
+        conditions.append(_HAS_SUMMARY_SQL)
     if label_param:
         # labels is a comma-joined string (e.g. "ai_tech,programming") — match
         # label_param as one of the comma-separated entries, not a substring
@@ -341,6 +344,21 @@ async def api_skip_playback(request: Request) -> Response:
             updated = conn.execute("UPDATE videos SET playback_skipped = 1 WHERE id = ?", (video_id,))
             if not updated.rowcount:
                 return JSONResponse({"error": "Unknown video."}, status_code=404)
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
+
+
+@route("/api/videos/{video_id}/play_completed", methods=["POST"])
+async def api_play_completed(request: Request) -> Response:
+    video_id = request.path_params["video_id"]
+    conn = _db()
+    try:
+        with conn:
+            conn.execute(
+                "UPDATE videos SET play_count = play_count + 1 WHERE id = ? AND playback_skipped = 0",
+                (video_id,),
+            )
     finally:
         conn.close()
     return JSONResponse({"ok": True})
@@ -499,7 +517,7 @@ async def api_unlist_creator(request: Request) -> Response:
 async def api_creators(request: Request) -> Response:
     platform_param = request.query_params.get("platform")
     conn = _db()
-    # Unwatched counts come from one grouped pass over videos, joined to
+    # Counts of videos still needing review come from one grouped pass, joined to
     # creators. This used to be a correlated COUNT(*) per creator, i.e. a
     # full videos scan for each of them (~155 ms at 193 creators x 2.5k
     # videos, measured 2026-10-10) — and the UI reloads this list after
@@ -509,7 +527,8 @@ async def api_creators(request: Request) -> Response:
         "COALESCE(u.n, 0) AS unwatched_synced "
         "FROM creators c LEFT JOIN ("
         "SELECT user, platform, COUNT(*) AS n FROM videos "
-        "WHERE watched = 0 GROUP BY user, platform"
+        "WHERE (watched = 0 OR interest_score IS NULL) AND playback_skipped = 0 "
+        "GROUP BY user, platform"
         ") u ON u.user = c.name AND u.platform = c.platform"
     )
     params: list = []
@@ -517,7 +536,7 @@ async def api_creators(request: Request) -> Response:
         query += " WHERE c.platform = ?"
         params.append(platform_param)
     # Unlisted creators sort after listed ones (c.unlisted ASC: 0s first),
-    # keeping the existing unwatched-count/name ordering within each group.
+    # sorting by the number of videos needing review and then by name.
     query += " ORDER BY c.unlisted ASC, unwatched_synced DESC, c.name ASC"
     rows = conn.execute(query, params).fetchall()
     conn.close()
@@ -751,6 +770,7 @@ if __name__ == "__main__":
     _log.info("Application started")
     threading.Thread(target=_scheduled_sync_loop, daemon=True).start()
     if runtime.SUMMARY_ENABLED:
+        summaries.close_legacy_retries()
         threading.Thread(target=summaries.run_worker, args=(call_tool,), daemon=True,
                          name="myfollows-summary").start()
     uvicorn.run(app, host="0.0.0.0", port=runtime.PORT)

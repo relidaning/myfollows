@@ -25,7 +25,8 @@ class FeedPaginationTests(unittest.TestCase):
         self.conn = sqlite3.connect(':memory:', factory=TestConnection)
         definitions = [f'{c} INTEGER' if c in ('watched', 'starred', 'watch_later', 'interest_score') else f'{c} TEXT'
                        for c in self.columns]
-        self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) + ')')
+        self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) +
+                          ', playback_skipped INTEGER NOT NULL DEFAULT 0)')
         self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT, summary TEXT)')
         self.conn.execute('CREATE TABLE creators (platform TEXT, name TEXT, unlisted INTEGER)')
         for i in range(123):
@@ -38,7 +39,7 @@ class FeedPaginationTests(unittest.TestCase):
         summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
         routes = [n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
-                  and n.name in {'api_videos', 'api_recommended', 'api_set_labels'}]
+                  and n.name in {'api_videos', 'api_recommended', 'api_set_labels', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
         scope = dict(Request=object, Response=object, base64=base64, binascii=binascii, json=json,
@@ -49,6 +50,7 @@ class FeedPaginationTests(unittest.TestCase):
         self.route = scope['api_videos']
         self.recommended_route = scope['api_recommended']
         self.label_route = scope['api_set_labels']
+        self.skip_route = scope['api_skip_playback']
 
     def tearDown(self):
         sqlite3.Connection.close(self.conn)
@@ -56,15 +58,40 @@ class FeedPaginationTests(unittest.TestCase):
     def page(self, **params):
         return asyncio.run(self.route(SimpleNamespace(query_params=params)))
 
+    def test_playback_skip_hides_video_from_feed_and_search(self):
+        result = asyncio.run(self.skip_route(SimpleNamespace(path_params={'video_id': '122'})))
+        self.assertTrue(result.payload['ok'])
+        self.assertEqual([v['id'] for v in self.page(limit='1')['videos']], ['121'])
+        self.assertEqual(self.page(q='Video 122')['videos'], [])
+
+    def test_review_feed_keeps_watched_videos_until_rated(self):
+        self.conn.execute("UPDATE videos SET watched=1 WHERE id='122'")
+        self.conn.execute("UPDATE videos SET interest_score=4 WHERE id='121'")
+        self.assertEqual([v['id'] for v in self.page(limit='2', needs_review='true')['videos']],
+                         ['122', '121'])
+        self.conn.execute("UPDATE videos SET interest_score=4 WHERE id='122'")
+        self.assertEqual([v['id'] for v in self.page(limit='1', needs_review='true')['videos']], ['121'])
+        self.conn.execute("UPDATE videos SET interest_score=NULL WHERE id='122'")
+        self.assertEqual([v['id'] for v in self.page(limit='1', needs_review='true')['videos']], ['122'])
+
     def test_summary_marker_requires_ready_text(self):
         self.conn.executemany(
             'INSERT INTO video_summaries (video_id, status, summary) VALUES (?, ?, ?)',
-            [('000', 'ready', 'A saved summary'), ('002', 'ready', ''), ('004', 'pending', 'Draft')],
+            [('000', 'ready', 'A saved summary'), ('001', 'ready', 'Another summary'),
+             ('002', 'ready', ''), ('004', 'pending', 'Draft')],
         )
         markers = {video['id']: video['has_summary'] for video in self.page()['videos']}
         self.assertIs(markers['000'], True)
         for video_id in ('002', '004', '006'):
             self.assertIs(markers[video_id], False)
+        first = self.page(limit='1', has_summary='true')
+        self.assertEqual([video['id'] for video in first['videos']], ['001'])
+        self.assertTrue(first['has_more'])
+        second = self.page(limit='1', has_summary='true', cursor=first['next_cursor'])
+        self.assertEqual([video['id'] for video in second['videos']], ['000'])
+        self.assertFalse(second['has_more'])
+        combined = self.page(limit='1', has_summary='true', platform='douyin', q='STRASSE')
+        self.assertEqual([video['id'] for video in combined['videos']], ['000'])
 
     def test_recommendations_and_manual_tag_writes_are_disabled(self):
         self.assertEqual(asyncio.run(self.recommended_route(None)).status_code, 403)

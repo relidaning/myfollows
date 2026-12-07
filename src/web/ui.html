@@ -181,7 +181,6 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     contain-intrinsic-size: auto 330px;
   }
   .card:hover { border-color: #3a3a42; transform: translateY(-2px); }
-  .card.removing { opacity: 0; transform: scale(0.94); pointer-events: none; }
   .card.watched { opacity: 0.45; }
   .card.watched:hover { opacity: 0.75; }
 
@@ -655,11 +654,15 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     grid-template-rows: calc(56px + env(safe-area-inset-top)) minmax(0, 1fr) auto;
   }
   #playerCard.youtube #playerMediaWrap { grid-row: 2; }
-  #playerCard.youtube #playerInfoOverlay { grid-row: 3; }
   #playerCard.youtube #playerRail {
-    left: 50%; right: auto; top: -28px;
-    transform: translate(-50%, -50%); flex-direction: row;
+    right: var(--media-inset, 0px); top: var(--youtube-rail-top, 0px);
+    transform: none; gap: 4px;
   }
+  #playerCard.youtube .rail-btn {
+    width: var(--youtube-rail-button-size, 46px); height: var(--youtube-rail-button-size, 46px);
+  }
+  #playerCard.youtube .rail-badge { right: 0; }
+  #playerCard.youtube #playerInfoOverlay { grid-row: 3; }
   @media (min-width: 861px) {
     #playerInfoOverlay #playerYoutubeLink { display: none; }
   }
@@ -782,9 +785,10 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     <div class="settings-column">
       <section class="settings-section" id="settings-feed"><h2>Feed preferences</h2><p>Choose which videos appear in your feed.</p>
 
-  <label class="check"><input type="checkbox" id="unwatchedOnly" checked> Unwatched only</label>
+  <label class="check"><input type="checkbox" id="unwatchedOnly" checked> Unwatched or unrated</label>
   <label class="check"><input type="checkbox" id="starredOnly"> Starred only</label>
   <label class="check"><input type="checkbox" id="watchLaterOnly"> Watch later only</label>
+  <label class="check"><input type="checkbox" role="switch" id="summaryOnly"> Only show videos with AI summaries</label>
     <select id="platformFilter">
       <option value="">All platforms</option>
       <option value="douyin">Douyin</option>
@@ -940,6 +944,13 @@ const empty = document.getElementById('empty');
 const emptyMsg = document.getElementById('emptyMsg');
 const countLabel = document.getElementById('countLabel');
 const unwatchedOnly = document.getElementById('unwatchedOnly');
+const summaryOnly = document.getElementById('summaryOnly');
+const summaryOnlyStorageKey = 'myfollows.summaryOnly';
+try {
+  summaryOnly.checked = localStorage.getItem(summaryOnlyStorageKey) === 'true';
+} catch {
+  // The filter still works for this page when browser storage is unavailable.
+}
 const showUnlisted = document.getElementById('showUnlisted');
 const starredOnly = document.getElementById('starredOnly');
 const watchLaterOnly = document.getElementById('watchLaterOnly');
@@ -1098,6 +1109,7 @@ let douyinRetryTimer;
 const DOUYIN_REFRESH_TIMEOUT_MS = 32000;
 const DOUYIN_RETRY_TIMEOUT_MS = 15000;
 let playbackGeneration = 0;
+let playbackCycleStarted = false;
 // Cross-origin message silence cannot distinguish a playing video from a
 // blocked embed. A timeout may offer help, but must never hide/reload media.
 const YT_LOAD_TIMEOUT_MS = 9000;
@@ -1118,7 +1130,7 @@ playerFrame.addEventListener('load', () => {
     playerFrame.contentWindow.postMessage(JSON.stringify({event: 'command', func: 'addEventListener', args: [event]}), 'https://www.youtube.com');
   }
 });
-const DEFAULT_PLAYBACK_RATE = 1.75;
+const DEFAULT_PLAYBACK_RATE = 1;
 
 function fmtDate(iso) {
   if (!iso) return '';
@@ -1201,6 +1213,7 @@ async function loadPlayerSummary(videoId, generation) {
 function openPlayer(v) {
   if (!playerOverlay.classList.contains('show')) playerVideos = currentVideos.slice();
   playbackGeneration++;
+  playbackCycleStarted = false;
   douyinRefresh?.abort();
   douyinRefresh = null;
   clearTimeout(douyinRetryTimer);
@@ -1279,6 +1292,16 @@ function positionPlayerChrome() {
   style.setProperty('--media-left', `${left}px`);
   style.setProperty('--media-inset', `${right}px`);
   style.setProperty('--media-right', `${Math.max(12, right + 12)}px`);
+  if (currentPlatform === 'youtube' && bounds.height) {
+    const controlsSpace = Math.min(110, bounds.height / 2);
+    const buttonSize = Math.min(46, (bounds.height - controlsSpace - 12) / 3);
+    const railHeight = 3 * buttonSize + 8;
+    const railTop = Math.max(0, Math.min(
+      (bounds.height - railHeight) / 2, bounds.height - controlsSpace - railHeight,
+    ));
+    style.setProperty('--youtube-rail-button-size', `${buttonSize}px`);
+    style.setProperty('--youtube-rail-top', `${bounds.top - host.top + railTop}px`);
+  }
   const railHeight = document.getElementById('playerRail').getBoundingClientRect().height;
   const railCenter = Math.max(64 + railHeight / 2, Math.min(host.height * .54, bounds.bottom - host.top - railHeight / 2 - 12));
   style.setProperty('--rail-center', `${railCenter}px`);
@@ -1297,7 +1320,7 @@ const SCORE_DESCRIPTIONS = ['Not interesting', 'Fine', 'Great', 'Excellent', 'Un
 let playerSaveQueue = Promise.resolve();
 function queuePlayerSave(v) {
   const id = v.id, score = v.interest_score ?? null;
-  const saving = playerSaveQueue.catch(() => {}).then(() => setScore(id, score));
+  const saving = playerSaveQueue.catch(() => {}).then(() => setScore(v, score));
   playerSaveQueue = saving;
   saving.catch(() => {
     if (currentVideo?.id === id) playerRatingStatus.textContent = 'Could not save. Press Enter to retry.';
@@ -1417,10 +1440,28 @@ function showBadge(text) {
 
 function markPlayingVideoWatched() {
   const v = currentVideo;
-  if (!v || v.watched) return;
+  if (!v) return;
+  playbackCycleStarted = true;
+  if (v.watched) return;
   v.watched = true;
-  toggleWatched(v.id, true).catch(() => { v.watched = false; });
+  toggleWatched(v, true).catch(() => { v.watched = false; });
 }
+function repeatCompletedPlayback() {
+  if (!currentVideo || !playbackCycleStarted) return;
+  playbackCycleStarted = false;
+  fetch(`/api/videos/${encodeURIComponent(currentVideo.id)}/play_completed`, {
+    method: 'POST', keepalive: true,
+  }).catch(() => {});
+  if (playerSheet.classList.contains('show')) return;
+  if (currentPlatform === 'youtube') {
+    ytCommand('seekTo', [0, true]);
+    ytCommand('playVideo');
+  } else {
+    playerVideo.currentTime = 0;
+    playerVideo.play().catch(() => {});
+  }
+}
+
 function promptPlaybackRating() {
   if (!currentVideo) return;
   if (currentPlatform === 'youtube') {
@@ -1432,7 +1473,7 @@ function promptPlaybackRating() {
   openSheet();
 }
 playerVideo.addEventListener('ended', () => {
-  if (currentPlatform === 'douyin') promptPlaybackRating();
+  if (currentPlatform === 'douyin') repeatCompletedPlayback();
 });
 
 playerVideo.addEventListener('loadeddata', () => {
@@ -1443,11 +1484,20 @@ playerVideo.addEventListener('playing', () => {
   if (currentPlatform === 'douyin') markPlayingVideoWatched();
 });
 
-function showDouyinPlaybackFailure(message) {
+function resetDouyinPlayback() {
+  playbackCycleStarted = false;
   clearTimeout(douyinRetryTimer);
   playerVideo.removeAttribute('src');
   playerVideo.load();
-  playerDouyinStatus.textContent = message;
+}
+
+function showDouyinPlaybackFailure(message) {
+  resetDouyinPlayback();
+  playerVideo.classList.add('hidden');
+  playerDouyinStatus.textContent = '';
+  playerFallbackMsg.textContent = message;
+  playerRefreshBtn.hidden = true;
+  playerFallback.classList.add('show');
 }
 
 async function recoverDouyinPlayback() {
@@ -1458,7 +1508,8 @@ async function recoverDouyinPlayback() {
   douyinRefresh = controller;
   const timeout = setTimeout(() => controller.abort(), DOUYIN_REFRESH_TIMEOUT_MS);
   playbackRecoveryAttempted = true;
-  showDouyinPlaybackFailure('Refreshing the video link…');
+  resetDouyinPlayback();
+  playerDouyinStatus.textContent = 'Refreshing the video link…';
   try {
     const res = await fetch(`/api/videos/${id}/refresh_play_url`, {
       method: 'POST', signal: controller.signal,
@@ -1476,9 +1527,9 @@ async function recoverDouyinPlayback() {
     }, DOUYIN_RETRY_TIMEOUT_MS);
   } catch (error) {
     if (generation !== playbackGeneration) return;
-    playerDouyinStatus.textContent = controller.signal.aborted
+    showDouyinPlaybackFailure(controller.signal.aborted
       ? 'Refreshing the link timed out. Reopen the video to try again.'
-      : `Could not refresh the link: ${error.message}`;
+      : `Could not refresh the link: ${error.message}`);
   } finally {
     clearTimeout(timeout);
     if (douyinRefresh === controller) douyinRefresh = null;
@@ -1508,6 +1559,7 @@ window.addEventListener('message', (event) => {
     playerYtNotice.textContent = ' · Tap Play in the YouTube player to start.';
   }
   if (data.event === 'onError') {
+    playbackCycleStarted = false;
     playerFrame.classList.add('hidden');
     const code = Number(data.info);
     const embeddingBlocked = code === 101 || code === 150;
@@ -1524,7 +1576,10 @@ window.addEventListener('message', (event) => {
     playerFallback.classList.add('show');
   }
   const state = data.event === 'onStateChange' ? data.info : data.info?.playerState;
-  if (state === 0) promptPlaybackRating();
+  if (state === 0) {
+    ytPlaying = false;
+    repeatCompletedPlayback();
+  }
   if (state === 1 || state === 2) ytPlaying = state === 1;
   if (state === 1) {
     playerFrame.classList.remove('hidden');
@@ -1535,6 +1590,7 @@ window.addEventListener('message', (event) => {
 
 playerRefreshBtn.addEventListener('click', () => {
   if (!currentVideo || currentPlatform !== 'youtube') return;
+  playbackCycleStarted = false;
   playerFallback.classList.remove('show');
   playerFrame.classList.remove('hidden');
   playerFrame.src = `https://www.youtube.com/embed/${currentVideo.id}?autoplay=1&playsinline=1&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
@@ -1543,21 +1599,29 @@ playerRefreshBtn.addEventListener('click', () => {
 
 const playerSkipBtn = document.getElementById('playerSkipBtn');
 const playerSkipStatus = document.getElementById('playerSkipStatus');
+const skippedVideoIds = new Set();
 
 playerSkipBtn.addEventListener('click', async () => {
   if (!currentVideo || !playerFallback.classList.contains('show') || playerSkipBtn.disabled) return;
   const generation = playbackGeneration;
-  const id = encodeURIComponent(currentVideo.id);
+  const id = currentVideo.id;
   playerSkipBtn.disabled = true;
   playerSkipStatus.hidden = true;
   try {
-    const response = await fetch(`/api/videos/${id}/skip_playback`, {
+    const response = await fetch(`/api/videos/${encodeURIComponent(id)}/skip_playback`, {
       method: 'POST', signal: AbortSignal.timeout(10000),
     });
     if (!response.ok) throw new Error('Could not save the skip.');
-    if (generation !== playbackGeneration) return;
-    await goToVideo(1, {skipRating: true});
-    if (generation === playbackGeneration) closePlayer();
+    skippedVideoIds.add(id);
+    currentVideos = currentVideos.filter(video => video.id !== id);
+    grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`)?.remove();
+    refreshGridChrome();
+    loadCreators();
+    if (generation === playbackGeneration) {
+      await goToVideo(1, {skipRating: true});
+      if (generation === playbackGeneration) closePlayer();
+    }
+    playerVideos = playerVideos.filter(video => video.id !== id);
   } catch {
     if (generation === playbackGeneration) {
       playerSkipStatus.textContent = 'Could not save the skip. Try again.';
@@ -1721,7 +1785,7 @@ function markFirstNWatched(n) {
   if (targets.length === 0) return;
   targets.forEach(v => {
     v.watched = true;
-    toggleWatched(v.id, true);
+    toggleWatched(v, true);
   });
   syncStatus.textContent = `Marked ${targets.length} watched`;
 }
@@ -1733,7 +1797,7 @@ function scoreFirstVideo(score) {
   if (currentVideos.length === 0 || score < 1 || score > 5) return;
   const v = currentVideos[0];
   v.interest_score = score;
-  setScore(v.id, score);
+  queuePlayerSave(v);
   syncStatus.textContent = `Scored "${v.title.slice(0, 30)}…" ${score}★`;
 }
 
@@ -1837,19 +1901,23 @@ function card(v) {
   el.querySelector('.thumb-btn').addEventListener('click', () => openPlayer(v));
   el.querySelector('.watch-toggle').addEventListener('click', () => {
     v.watched = !v.watched;
-    toggleWatched(v.id, v.watched);
+    toggleWatched(v, v.watched);
   });
   el.querySelector('.user').addEventListener('click', () => selectCreator(v.user));
   return el;
 }
 
-async function setScore(id, score) {
-  const response = await fetch(`/api/videos/${id}/score`, {
+async function setScore(video, score) {
+  const response = await fetch(`/api/videos/${encodeURIComponent(video.id)}/score`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ score }),
   });
   if (!response.ok) throw new Error('Could not save score');
+  if (video.watched) {
+    if (unwatchedOnly.checked) loadVideos();
+    loadCreators();
+  }
 }
 
 async function setStarred(id, starred) {
@@ -1991,20 +2059,6 @@ function updateCardInPlace(id, watched) {
   const cardEl = grid.querySelector(`.card[data-id="${CSS.escape(id)}"]`);
   if (!cardEl) return;
 
-  if (watched && unwatchedOnly.checked) {
-    // Filtered view no longer includes this video — remove it reactively
-    // instead of waiting for a manual refresh. Also drop it from
-    // currentVideos so keyboard shortcuts ("first N") stay in sync with
-    // what's actually still visible.
-    currentVideos = currentVideos.filter(v => v.id !== id);
-    cardEl.classList.add('removing');
-    setTimeout(() => {
-      cardEl.remove();
-      refreshGridChrome();
-    }, 200);
-    return;
-  }
-
   cardEl.classList.toggle('watched', watched);
   const btn = cardEl.querySelector('.watch-toggle');
   if (btn) btn.textContent = watched ? 'Mark unwatched' : 'Mark watched';
@@ -2017,20 +2071,22 @@ function refreshGridChrome() {
   countLabel.textContent = count ? ` · ${count}${feedHasMore ? ' loaded' : ''}` : '';
   if (count === 0) {
     empty.style.display = 'block';
-    emptyMsg.textContent = unwatchedOnly.checked
-      ? "You're caught up — nothing unwatched. Try syncing, or turn off \"Unwatched only\" in settings."
+    emptyMsg.textContent = summaryOnly.checked ? 'No videos with AI summaries match your filters.'
+      : unwatchedOnly.checked
+      ? "You're caught up. Try syncing, or turn off \"Unwatched or unrated\" in settings."
       : 'No videos match this filter.';
   }
 }
 
-async function toggleWatched(id, watched) {
-  updateCardInPlace(id, watched);
-  const response = await fetch(`/api/videos/${id}/watched`, {
+async function toggleWatched(video, watched) {
+  const response = await fetch(`/api/videos/${encodeURIComponent(video.id)}/watched`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ watched }),
   });
   if (!response.ok) throw new Error("Could not save watched state");
+  updateCardInPlace(video.id, watched);
+  if (unwatchedOnly.checked && video.interest_score) loadVideos();
   loadCreators();
 }
 
@@ -2159,7 +2215,7 @@ function updateFeedFooter() {
 function makeFeedParams() {
   const params = new URLSearchParams();
   params.set('limit', String(FEED_BATCH_SIZE));
-  if (unwatchedOnly.checked) params.set('watched', 'false');
+  if (unwatchedOnly.checked) params.set('needs_review', 'true');
   if (showUnlisted.checked) params.set('show_unlisted', 'true');
   if (activeUser) params.set('user', activeUser);
   if (platformFilter.value) params.set('platform', platformFilter.value);
@@ -2167,6 +2223,7 @@ function makeFeedParams() {
   if (aiLabel) params.set('ai_label', aiLabel);
   if (starredOnly.checked) params.set('starred', 'true');
   if (watchLaterOnly.checked) params.set('watch_later', 'true');
+  if (summaryOnly.checked) params.set('has_summary', 'true');
   if (searchBox.value.trim()) params.set('q', searchBox.value.trim());
   return params.toString();
 }
@@ -2193,7 +2250,7 @@ async function loadMoreVideos() {
       if (more && (!data.next_cursor || data.next_cursor === feedCursor)) throw new Error('Invalid video cursor');
       const seen = new Set(currentVideos.map(v => v.id));
       const page = data.videos.filter(v => {
-        if (seen.has(v.id)) return false;
+        if (seen.has(v.id) || skippedVideoIds.has(v.id)) return false;
         seen.add(v.id); return true;
       });
       currentVideos.push(...page);
@@ -2208,6 +2265,7 @@ async function loadMoreVideos() {
       feedHasMore = more;
       empty.style.display = currentVideos.length || more ? 'none' : 'block';
       emptyMsg.textContent = searchBox.value.trim() ? 'No videos match your search.' :
+        summaryOnly.checked ? 'No videos with AI summaries match your filters.' :
         unwatchedOnly.checked ? 'You’re caught up. Try syncing or change your feed settings.' : 'No videos match this filter.';
       return true;
     } catch (error) {
@@ -2447,6 +2505,14 @@ async function runRelogin() {
 }
 
 unwatchedOnly.addEventListener('change', loadVideos);
+summaryOnly.addEventListener('change', () => {
+  try {
+    localStorage.setItem(summaryOnlyStorageKey, String(summaryOnly.checked));
+  } catch {
+    // Apply the filter even if the browser cannot save it.
+  }
+  loadVideos();
+});
 showUnlisted.addEventListener('change', () => { loadVideos(); renderCreatorList(); });
 starredOnly.addEventListener('change', loadVideos);
 watchLaterOnly.addEventListener('change', loadVideos);

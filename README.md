@@ -117,7 +117,8 @@ Douyin playback automatically refreshes its link once on a media error; a
 second failure offers manual retry and the source link. Switching or closing
 videos invalidates pending refresh results. Videos become watched only when
 playback starts (Douyin `playing`, YouTube player-state messages), rather than
-when opening a card. The existing 1.75× speed and single-video repeat remain.
+when opening a card. The default **Unwatched or unrated** feed keeps played
+videos visible until a rating is saved. Playback starts at 1× speed.
 YouTube timeouts show only a small source-link hint and never hide or reload
 the iframe: missing cross-origin messages cannot establish a playback failure.
 Only explicit player errors show a fallback. Embedded playback can still be
@@ -211,14 +212,17 @@ syncs also queue newly saved videos automatically. New videos have priority.
 When the live feed sync is idle, the web worker also works through older or
 unsummarized videos one at a time, starting with the most recent historical
 entries. It waits 30 seconds after sync finishes before starting backfill.
-An attempt already running can finish when a sync begins.
+An attempt already running can finish when a sync begins. Unavailable and
+failed summaries are skipped on subsequent automatic passes.
 
 Use **Settings → AI summaries → Backfill summaries** to queue older videos
 and retry unavailable or failed summaries. The existing worker processes
 these after new videos and preserves saved summaries.
 
-The worker samples up to four frames at different points in each video and
-passes them to the local vision model in Ollama (`qwen3.5:4b`). The summary
+The worker samples up to four frames for videos under five minutes, six for
+videos from five minutes up to fifteen minutes, and eight for videos fifteen
+minutes or longer. It spreads the frames across the video and passes them to
+the local vision model in Ollama (`qwen3.5:4b`). The summary
 and AI tags describe visible content. Audio, captions, and post descriptions
 aren’t used for new summaries. If the browser can’t play the source video,
 the summary is marked unavailable. Existing summaries remain stored with
@@ -435,9 +439,11 @@ In **Rate video**, click a star or press **1–5** to score the video. Press **E
 
 Offline browser verification: `python3 tests/tagging_browser.py` for ratings and automatic tags and `python3 tests/playback_browser.py` for window sizing and pause/resume (requires Python Playwright and its Chromium browser; all requests use synthetic fixtures).
 
-Playback ends without looping and opens **Rate video** for the current video on both platforms. Text fields keep their normal keyboard behavior.
+Playback repeats when the video ends on either platform. Scrolling or swiping
+toward the next video opens **Rate video** if the current video is unrated.
+Text fields keep their normal keyboard behavior.
 
-Playback defaults to 1.75x speed (`DEFAULT_PLAYBACK_RATE` in `ui.html`) —
+Playback defaults to 1× speed (`DEFAULT_PLAYBACK_RATE` in `ui.html`) —
 set directly via `playerVideo.playbackRate` for Douyin's native `<video>`,
 and via a `setPlaybackRate` postMessage command once YouTube's embed iframe
 finishes loading (has to wait for `load`, not `openPlayer()`'s `src`
@@ -520,9 +526,11 @@ MyFollows saves each 1–5 interest score on the video and stores the Ollama-gen
 tags with its summary. This gives the future recommendation model rated videos
 to learn from. Earlier manual labels are retained in the database. The feed
 remains chronological during data collection.
-When a YouTube embed reports a playback error, **Skip** advances without a
-rating. The `recommendation_feedback` database view includes scored videos
-and their generated tags, with playback skips excluded.
+When a YouTube embed reports a playback error or Douyin link recovery fails,
+**Skip** hides the video from the feed and advances without a rating. The `recommendation_feedback` database view
+excludes playback skips, including videos that already have a score and AI tags.
+The view also includes `play_count`, the number of completed in-app playback
+cycles, including repeats. Resuming a paused video does not add a count.
 
 ## Starring videos for later review (added 2026-07-29)
 
@@ -534,10 +542,8 @@ top of `#playerMark`, next to the score stars) — wired once as a static
 listener rather than rebuilt per `renderPlayerMark()` call like the score/
 label controls, since it doesn't need to regenerate a chip list. A
 **"Starred only"** checkbox in the header passes
-`starred=true` to `GET /api/videos`, independent of the "Unwatched only"
-checkbox — so a starred video stays easy to find in a later review pass
-even after you've already watched it and it would otherwise have dropped
-out of the default unwatched-only view.
+`starred=true` to `GET /api/videos`. Turn off **Unwatched or unrated** to
+include starred videos you've already watched and rated.
 
 ## Unfollowing/unsubscribing from the player dialog (added 2026-07-29)
 

@@ -22,6 +22,19 @@ _VIDEO_COLUMNS = [
     "interest_score", "labels", "starred", "watch_later",
 ]
 
+
+def summary_frame_times(duration_seconds: float) -> tuple[float, ...]:
+    """Sample more of longer videos within a fixed frame budget."""
+    if duration_seconds < 5 * 60:
+        fractions = (0.12, 0.42, 0.72, 0.90)
+        return tuple(duration_seconds * fraction for fraction in fractions)
+
+    count = 6 if duration_seconds < 15 * 60 else 8
+    start = 0.12 * duration_seconds
+    step = 0.78 * duration_seconds / (count - 1)
+    return tuple(start + index * step for index in range(count))
+
+
 def _db() -> sqlite3.Connection:
     DB_PATH.parent.mkdir(parents=True, exist_ok=True)
     conn = sqlite3.connect(DB_PATH)
@@ -126,7 +139,8 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             labels TEXT,
             starred INTEGER NOT NULL DEFAULT 0,
             watch_later INTEGER NOT NULL DEFAULT 0,
-            playback_skipped INTEGER NOT NULL DEFAULT 0
+            playback_skipped INTEGER NOT NULL DEFAULT 0,
+            play_count INTEGER NOT NULL DEFAULT 0
         )
         """
     )
@@ -203,10 +217,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 
     if "playback_skipped" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN playback_skipped INTEGER NOT NULL DEFAULT 0")
+    if "play_count" not in video_cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN play_count INTEGER NOT NULL DEFAULT 0")
+        conn.execute("DROP VIEW IF EXISTS recommendation_feedback")
     conn.execute("""
         CREATE VIEW IF NOT EXISTS recommendation_feedback AS
         SELECT v.id AS video_id, v.platform, v.user AS creator, v.interest_score,
-               COALESCE(s.tags, '[]') AS tags
+               COALESCE(s.tags, '[]') AS tags, v.play_count
         FROM videos AS v
         LEFT JOIN video_summaries AS s ON s.video_id = v.id AND s.status = 'ready'
         WHERE v.playback_skipped = 0 AND v.interest_score IS NOT NULL

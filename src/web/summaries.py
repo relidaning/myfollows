@@ -32,10 +32,10 @@ _SCHEMA = {
 def next_video():
     with closing(common._db()) as conn:
         return conn.execute("""
-            SELECT v.id, v.platform, s.attempts
+            SELECT v.id, v.platform
             FROM video_summaries AS s JOIN videos AS v ON v.id = s.video_id
-            WHERE s.status = 'pending' AND s.retry_at <= unixepoch()
-            ORDER BY s.retry_at, s.rowid LIMIT 1
+            WHERE s.status = 'pending' AND s.attempts = 0
+            ORDER BY s.rowid LIMIT 1
         """).fetchone()
 
 
@@ -65,20 +65,28 @@ def backfill_idle():
 
 
 def next_backfill():
-    """Queue one historical or previously unsuccessful video on demand."""
+    """Select one historical video or explicitly queued backfill item."""
     with closing(common._db()) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("""
-            SELECT v.id, v.platform, COALESCE(s.attempts, 0)
+            SELECT v.id, v.platform
             FROM videos AS v LEFT JOIN video_summaries AS s ON s.video_id = v.id
             WHERE s.video_id IS NULL
-               OR (s.status IN ('backfill', 'unavailable', 'failed') AND s.retry_at <= unixepoch())
+               OR (s.status = 'backfill' AND s.attempts = 0)
             ORDER BY (s.video_id IS NULL) DESC, COALESCE(v.published_at, '') DESC, v.id DESC
             LIMIT 1
         """).fetchone()
         if row is not None:
             conn.execute("INSERT OR IGNORE INTO video_summaries(video_id, status) VALUES (?, 'backfill')", (row[0],))
         return row
+
+
+def close_legacy_retries():
+    with closing(common._db()) as conn, conn:
+        conn.execute("""
+            UPDATE video_summaries SET status = 'failed', retry_at = 0
+            WHERE status IN ('pending', 'backfill') AND attempts > 0
+        """)
 
 
 def queue_backfill():
@@ -95,15 +103,15 @@ def queue_backfill():
         return result.rowcount
 
 
-def store_result(video_id, status, *, source=None, summary=None, tags=None, retry=0):
+def store_result(video_id, status, *, source=None, summary=None, tags=None):
     with closing(common._db()) as conn, conn:
         conn.execute("""
             UPDATE video_summaries
             SET status = ?, source = ?, summary = ?, tags = ?, model = ?,
-                attempts = attempts + 1, retry_at = unixepoch() + ?
+                attempts = attempts + 1, retry_at = 0
             WHERE video_id = ?
         """, (status, source, summary, json.dumps(tags or [], ensure_ascii=False),
-              runtime.SUMMARY_MODEL, retry, video_id))
+              runtime.SUMMARY_MODEL, video_id))
 
 
 def get_summary(video_id):
@@ -177,9 +185,9 @@ def douyin_frames(video_id, call_tool):
             return []
 
     images = []
-    for fraction in (0.12, 0.42, 0.72, 0.90):
+    for timestamp in common.summary_frame_times(seconds):
         frame = subprocess.run(
-            [ffmpeg, "-nostdin", "-v", "error", "-ss", str(seconds * fraction),
+            [ffmpeg, "-nostdin", "-v", "error", "-ss", str(timestamp),
              "-threads", "1", "-i", url, "-frames:v", "1", "-vf",
              "scale=640:640:force_original_aspect_ratio=decrease",
              "-threads", "1", "-c:v", "mjpeg", "-f", "image2pipe", "pipe:1"],
@@ -191,7 +199,7 @@ def douyin_frames(video_id, call_tool):
 
 
 def process(client, video, call_tool, *, backfill=False):
-    video_id, platform, attempts = video
+    video_id, platform = video
     started = time.monotonic()
     status = 'ready'
     try:
@@ -202,14 +210,13 @@ def process(client, video, call_tool, *, backfill=False):
             images = evidence.get("images") or []
         if not images:
             status = 'unavailable'
-            store_result(video_id, status, retry=7 * 86400)
+            store_result(video_id, status)
         else:
             summary, tags = summarize(client, images)
             store_result(video_id, status, source="video frames", summary=summary, tags=tags)
     except Exception as exc:
-        status = 'failed' if attempts >= 4 else ('backfill' if backfill else 'pending')
-        retry = 86400 if status == 'failed' else 60 * 2 ** attempts
-        store_result(video_id, status, retry=retry)
+        status = 'failed'
+        store_result(video_id, status)
         _log.warning("Summary attempt failed (%s)", type(exc).__name__)
     _log.info("summary_operation %s", json.dumps({
         "platform": platform, "status": status, "backfill": backfill, "duration_seconds": round(time.monotonic() - started, 3),
