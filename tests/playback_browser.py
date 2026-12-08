@@ -2,9 +2,199 @@
 import json
 import os
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def check_mobile_navigation(browser, serve):
+    page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
+    video = {"id": "example", "platform": "youtube", "title": "Example", "user": "Channel 01",
+             "url": "https://www.youtube.com/watch?v=example", "thumbnail_url": "/pwa/icon-192.png"}
+    creators = [
+        {"name": f"Channel {number:02}", "platform": "youtube", "avatar_url": "/pwa/icon-192.png"}
+        for number in range(1, 46)
+    ]
+
+    def route_feed(route):
+        url = urlsplit(route.request.url)
+        if url.path == "/api/videos":
+            route.fulfill(json={"videos": [video], "has_more": False})
+        elif url.path == "/api/creators":
+            route.fulfill(json={"creators": creators})
+        elif url.path == "/api/sync/start":
+            route.fulfill(status=202, json={"status": "started"})
+        else:
+            serve(route)
+
+    page.route("**/*", route_feed)
+    page.goto("http://myfollows.test/")
+    card = page.locator(".card .thumb-btn")
+    card.wait_for()
+    cdp = page.context.new_cdp_session(page)
+
+    def swipe(x, y, dx, dy):
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchStart", "touchPoints": [{"x": x, "y": y}]})
+        for step in range(1, 7):
+            cdp.send("Input.dispatchTouchEvent", {"type": "touchMove", "touchPoints": [
+                {"x": x + dx * step / 6, "y": y + dy * step / 6},
+            ]})
+        cdp.send("Input.dispatchTouchEvent", {"type": "touchEnd", "touchPoints": []})
+
+    feed_bar = page.locator("#feedHeader .app-bar")
+    menu = page.get_by_role("dialog", name="Menu")
+    search_toggle = feed_bar.get_by_role("button", name="Search")
+    search = page.get_by_role("searchbox", name="Search channels and videos")
+    close_search = page.get_by_role("button", name="Clear and close search")
+    sync = page.get_by_role("button", name="Sync", exact=True)
+    feed_brand = feed_bar.get_by_role("button", name="MyFollows home")
+    channel_header = page.locator("#channelHeader")
+    logo = feed_brand.locator("img")
+    initial_logo = logo.bounding_box()
+    page.evaluate("window.feedNavigationProbe = true")
+    assert sync.is_hidden()
+    assert search.is_hidden()
+    assert 0 <= initial_logo["x"] <= 24
+    assert feed_bar.get_by_role("button").count() == 2
+    assert feed_bar.get_by_text("Settings", exact=True).count() == 0
+    swipe(378, 150, -160, 2)
+    swipe(170, 150, 130, 2)
+    assert menu.is_hidden()
+    swipe(12, 150, 160, 2)
+    menu.wait_for()
+    assert menu.get_by_role("button").all_text_contents() == ["Settings"]
+    assert page.evaluate("feedNavigationProbe && location.hash === ''")
+    menu.get_by_role("button", name="Settings").click()
+    settings_heading = page.get_by_role("heading", name="Settings", exact=True)
+    settings_heading.wait_for()
+    assert page.evaluate("location.hash") == "#settings"
+    assert menu.is_hidden()
+    page.evaluate("""() => {
+        window.menuReopened = false;
+        new MutationObserver(records => {
+            if (records.some(record => record.oldValue === null)) menuReopened = true;
+        }).observe(feedMenu, {attributeFilter: ['open'], attributeOldValue: true});
+    }""")
+    swipe(12, 150, 160, 2)
+    settings_heading.wait_for(state="hidden")
+    assert page.evaluate("location.hash === '' && !menuReopened")
+    assert menu.is_hidden()
+    card.wait_for()
+
+    page.keyboard.press("s")
+    menu.wait_for()
+    menu.get_by_role("button", name="Settings").click()
+    settings_heading.wait_for()
+    with page.expect_request("**/api/sync/start") as request:
+        sync.click()
+    assert request.value.method == "POST"
+
+    page.get_by_role("link", name="Channels & creators").click()
+    pagination = page.get_by_role("navigation", name="Channel pages")
+    previous_page = pagination.get_by_role("button", name="Previous")
+    next_page = pagination.get_by_role("button", name="Next")
+    channel_rows = page.locator("#creatorList .creator-select")
+    assert pagination.get_by_text("Page 1 of 3").is_visible()
+    assert previous_page.is_disabled()
+    assert channel_rows.count() == 20
+    assert channel_rows.first.inner_text() == "Channel 01"
+    next_page.click()
+    assert pagination.get_by_text("Page 2 of 3").is_visible()
+    assert channel_rows.first.inner_text() == "Channel 21"
+    next_page.click()
+    assert pagination.get_by_text("Page 3 of 3").is_visible()
+    assert channel_rows.count() == 5
+    assert next_page.is_disabled()
+    previous_page.click()
+    assert channel_rows.first.inner_text() == "Channel 21"
+    assert page.evaluate("window.scrollY") > 0
+    assert page.locator("#feedBrand img").bounding_box() == initial_logo
+
+    channel_search = page.get_by_role("searchbox", name="Search channels and creators")
+    channel_search.fill("Channel 45")
+    assert pagination.is_hidden()
+    assert channel_rows.all_text_contents() == ["Channel 45"]
+    channel_rows.first.click()
+    channel_header.wait_for()
+    assert channel_header.inner_text().startswith("Showing Channel 45")
+    swipe(12, 150, 160, 2)
+    channel_search.wait_for()
+    assert page.evaluate("location.hash") == "#settings-creators"
+    assert channel_search.input_value() == "Channel 45"
+    assert menu.is_hidden()
+    channel_search.clear()
+    assert pagination.get_by_text("Page 1 of 3").is_visible()
+    page.get_by_role("button", name="Back to feed").click()
+    search_toggle.click()
+    assert search.evaluate("(input) => input === document.activeElement")
+    with page.expect_request(lambda request: parse_qs(urlsplit(request.url).query).get("q") == ["sample"]):
+        search.fill("sample")
+
+    channel = page.locator(".card .user")
+    channel.click()
+    channel_header.wait_for()
+    swipe(12, 150, 160, 2)
+    channel_header.wait_for(state="hidden")
+    assert menu.is_hidden()
+    channel.click()
+    channel_header.wait_for()
+    feed_brand.click()
+    channel_header.wait_for(state="hidden")
+    assert menu.is_hidden()
+
+    channel.click()
+    card.click()
+    player_bar = page.locator("#playerBanner")
+    player_bar.wait_for()
+    assert player_bar.bounding_box() == feed_bar.bounding_box()
+    assert player_bar.get_by_role("button").count() == 1
+    assert player_bar.locator("img").bounding_box() == initial_logo
+    swipe(12, 24, 30, 1)
+    assert player_bar.is_visible()
+    swipe(260, 24, -160, 1)
+    player_bar.wait_for(state="hidden")
+    channel_header.wait_for(state="hidden")
+    assert menu.is_hidden()
+
+    channel.click()
+    card.click()
+    player_bar.get_by_role("button", name="Return to MyFollows feed").click()
+    player_bar.wait_for(state="hidden")
+    channel_header.wait_for(state="hidden")
+    assert menu.is_hidden()
+
+    card.click()
+    frame = page.locator("#playerFrame").bounding_box()
+    assert frame["x"] >= 24
+    swipe(12, frame["y"] + frame["height"] / 2, 160, 2)
+    player_bar.wait_for(state="hidden")
+    assert search.input_value() == "sample"
+    assert page.evaluate("feedNavigationProbe && location.hash === ''")
+
+    with page.expect_request(lambda request: urlsplit(request.url).path == "/api/videos"
+                             and "q" not in parse_qs(urlsplit(request.url).query)):
+        close_search.click()
+    assert search.is_hidden()
+    assert close_search.is_hidden()
+    assert search_toggle.get_attribute("aria-expanded") == "false"
+    assert search_toggle.evaluate("(button) => button === document.activeElement")
+    search_toggle.click()
+    assert search.input_value() == ""
+    close_search.click()
+    assert search.is_hidden()
+
+    feed_brand.press("Space")
+    assert menu.is_hidden()
+    page.keyboard.press("s")
+    menu.get_by_role("button", name="Settings").click()
+    settings_heading.wait_for()
+    page.evaluate("history.back()")
+    settings_heading.wait_for(state="hidden")
+    assert page.evaluate("location.hash === ''")
+    assert menu.is_hidden()
+    assert card.is_visible()
+    page.close()
 
 
 def main():
@@ -20,6 +210,8 @@ def main():
         def serve(route):
             if route.request.url == "http://myfollows.test/":
                 route.fulfill(content_type="text/html", body=(ROOT / "src/web/ui.html").read_text())
+            elif route.request.url == "http://myfollows.test/pwa/icon-192.png":
+                route.fulfill(path=ROOT / "src/web/pwa/icon-192.png")
             elif route.request.url.startswith("https://www.youtube.com/embed/"):
                 route.fulfill(content_type="text/html", body="""
                     <button style="position:absolute; top:12px; left:12px"
@@ -49,6 +241,15 @@ def main():
 
         page.route("**/*", serve)
         page.goto("http://myfollows.test/")
+
+        def page_colors():
+            return page.eval_on_selector_all(
+                "html, body, #playerOverlay", "(els) => els.map(el => getComputedStyle(el).backgroundColor)"
+            )
+
+        theme_color = page.locator('meta[name="theme-color"]')
+        feed_colors = page_colors()
+        feed_theme_color = theme_color.get_attribute("content")
         page.evaluate("""() => {
             window.fullscreenRequests = 0;
             document.documentElement.requestFullscreen = () => { fullscreenRequests++; return Promise.resolve(); };
@@ -60,6 +261,16 @@ def main():
             };
             openPlayer({id:'example',platform:'youtube',title:'Example',labels:[]});
         }""")
+        assert page_colors() == ["rgb(0, 0, 0)"] * 3
+        assert theme_color.get_attribute("content") == "#000"
+        assert page.locator("#playerClose, #playerFullscreen").count() == 0
+        home = page.get_by_role("button", name="Return to MyFollows feed")
+        page.wait_for_function("document.querySelector('#playerHome img').naturalWidth === 192")
+        home.focus()
+        page.keyboard.press("Space")
+        assert page.locator("#playerOverlay").is_hidden()
+        page.evaluate("() => openPlayer({id:'example',platform:'youtube',title:'Example',labels:[]})")
+        assert "&fs=0&" in page.locator("#playerFrame").get_attribute("src")
         assert page.evaluate("fullscreenRequests") == 0
         page.wait_for_function("playbackRates.at(-1) === 1")
         initial = page.locator("#playerFrame").bounding_box()
@@ -85,11 +296,10 @@ def main():
         page.keyboard.press("p")
         assert page.evaluate("commands.at(-1)") == "pauseVideo"
         state("onStateChange", 2)
-        page.locator("#playerFullscreen").focus()
         page.keyboard.press("Space")
         assert page.evaluate("commands.at(-1)") == "playVideo"
         count = page.evaluate("commands.length")
-        page.locator("#playerFullscreen").dispatch_event("keydown", {"key": " ", "code": "Space", "repeat": True})
+        page.locator("#playerBanner").dispatch_event("keydown", {"key": " ", "code": "Space", "repeat": True})
         assert page.evaluate("commands.length") == count
         state("onStateChange", 1)
         page.keyboard.press("Space")
@@ -104,7 +314,7 @@ def main():
         assert page.evaluate("commands.slice(-2)") == ["seekTo", "playVideo"]
         assert page.locator("#playerSheet").is_hidden()
         page.evaluate("playerVideos = [currentVideo]")
-        page.locator("#playerFullscreen").hover()
+        home.hover()
         page.mouse.wheel(0, 120)
         page.locator("#playerSheet").wait_for(state="visible")
         page.keyboard.press("Escape")
@@ -121,6 +331,7 @@ def main():
         }""")
         page.keyboard.press("p")
         assert page.evaluate("playerVideo.controls")
+        assert page.evaluate("playerVideo.controlsList.contains('nofullscreen')")
         page.locator("#playerVideo").focus()
         assert page.evaluate("playerVideo.paused")
         page.keyboard.press("Space")
@@ -129,7 +340,7 @@ def main():
         page.wait_for_function("playerVideo.paused")
         for width, height in [(1440,900), (390,844), (844,390)]:
             page.set_viewport_size({"width":width,"height":height})
-            page.evaluate("() => openPlayer({id:'example',platform:'youtube',title:'Example',labels:[]})")
+            page.evaluate("id => openPlayer({id,platform:'youtube',title:'Example',labels:[]})", f"layout-{width}")
             page.wait_for_function("""() => {
                 const media=playerFrame.getBoundingClientRect();
                 const text=playerTitle.getBoundingClientRect();
@@ -150,11 +361,9 @@ def main():
             native.get_by_role("button", name="Settings").click()
             native.get_by_role("button", name="Quality").click()
             assert native.get_by_role("button", name="Selected").is_visible()
-            for control in ("#playerClose", "#playerFullscreen"):
-                button = page.locator(control)
-                button.click(trial=True)
-                bounds = button.bounding_box()
-                assert bounds["y"] + bounds["height"] <= media["y"] + 1
+            home.click(trial=True)
+            banner = page.locator("#playerBanner").bounding_box()
+            assert banner["y"] + banner["height"] <= media["y"] + 1
             previous_bottom = 0
             for control in ("#playerStarToggle", "#playerWatchLaterToggle", "#playerSheetToggle"):
                 button = page.locator(control)
@@ -173,12 +382,13 @@ def main():
         page.evaluate("""() => {
             closePlayer();
             currentVideos = [
-                {id:'blocked',platform:'youtube',title:'Blocked video'},
-                {id:'following',platform:'youtube',title:'Following video'}
+                {id:'blocked',platform:'youtube',title:'Blocked video',has_summary:true},
+                {id:'following',platform:'youtube',title:'Following video',watched:true}
             ];
             grid.replaceChildren(...currentVideos.map(card));
             openPlayer(currentVideos[0]);
         }""")
+        assert page.locator(".card .summary-badge, .card .watch-toggle").count() == 0
         state("onError", 150)
         skip = page.get_by_role("button", name="Skip", exact=True)
         skip.focus()
@@ -201,7 +411,7 @@ def main():
         assert page.locator("#playerVideo").is_visible()
         assert page.locator("#playerFallback").is_hidden()
         assert page.locator("#playerInfoOverlay").is_visible()
-        for control in ("#playerClose", "#playerStarToggle", "#playerWatchLaterToggle", "#playerSheetToggle"):
+        for control in ("#playerHome", "#playerStarToggle", "#playerWatchLaterToggle", "#playerSheetToggle"):
             button = page.locator(control)
             button.click(trial=True)
             bounds = button.bounding_box()
@@ -213,8 +423,12 @@ def main():
         assert page.locator("#playerFallback").is_visible()
         skip.click()
         page.locator("#playerOverlay").wait_for(state="hidden")
+        assert page_colors() == feed_colors
+        assert theme_color.get_attribute("content") == feed_theme_color
         assert skip_requests[-1] == "http://myfollows.test/api/videos/douyin-test/skip_playback"
         print("Playback browser: P controls, Space resume, no extra timeline, and left-aligned plain captions passed")
+        check_mobile_navigation(browser, serve)
+        print("Mobile browser: left-edge gestures, pinned app icon, Settings sync, channel pagination and search passed")
         browser.close()
 
 

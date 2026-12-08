@@ -38,9 +38,11 @@ any other LLM at runtime.
 MyFollows uses an icon and compact wordmark. Settings opens a full page with
 Feed preferences, Channels & creators, and Accounts & maintenance sections;
 Back to feed, Escape and browser navigation return to browsing. Creator search
-filters the local creator list independently of feed search. Choose a creator
+filters the full creator list independently of feed search. Settings shows
+20 creators per page with Previous and Next controls. Choose a creator
 to return to their videos, or use Unlist/Relist to manage feed visibility.
-Unwatched, starred, watch-later, platform and AI tag filters live in settings. Search and Sync stay visible in the main header.
+Unwatched, starred, watch-later, platform and AI tag filters live in Settings.
+Search is in the feed header and Sync is in Settings.
 
 Phones use larger touch targets, safe-area spacing and a single-column settings
 layout with ordinary page scrolling. Playback adapts to portrait and landscape;
@@ -79,7 +81,7 @@ SVG icons, accessible labels and visible pressed states with touch-sized targets
 
 ## Sync and playback reliability
 
-The header Sync button calls `POST /api/sync/start`, which returns HTTP 202
+The Sync button in Settings calls `POST /api/sync/start`, which returns HTTP 202
 immediately and runs Douyin then YouTube in one server-owned daemon thread.
 Closing/reloading the browser does not cancel it. Repeated starts return the
 existing job; startup and scheduled syncs share the coordinator and skip overlap.
@@ -228,8 +230,8 @@ aren’t used for new summaries. If the browser can’t play the source video,
 the summary is marked unavailable. Existing summaries remain stored with
 their original source labels.
 
-Open **AI summary** in the player to see the summary, source, and AI labels.
-Click an AI label to filter the feed by that exact label. Feed search also
+Tap **AI info** in the bottom-left corner of the video to see the summary,
+its source, and any AI tags. Choose a tag to filter the feed. Feed search also
 includes AI labels. Saved manual labels are independent of model output.
 The SQLite queue survives restarts.
 
@@ -396,6 +398,11 @@ project's `.mcp.json`.
 
 ## Keyboard shortcuts (ui.html)
 
+On a phone, swipe in from the left edge of the main feed to open its menu. On a channel page, that gesture goes back to the screen where you selected the channel.
+The MyFollows icon returns to the main feed. Open **Settings** from the menu and swipe in from the left edge to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
+**Sync** is in Settings. Use the magnifying glass to search and **×** to clear the search and close its bar.
+Swipe left in the player or swipe in from its left edge to return to the main feed. For YouTube, start on the header or beside the embedded video.
+
 Grid (player closed):
 - `Space` — open/play the first video in the current filtered list
 - `m` — mark the first video watched; `<N>m` (e.g. `5m`, vim-style count
@@ -415,7 +422,7 @@ Player (open):
 - `←`/`→` — seek ±5s
 - `p` — pause playback; `Space` resumes
 - `f` — expand the video within the browser window by hiding the description; press again to restore it. No browser fullscreen is requested.
-- `Escape` / click outside / ✕ — close
+- `Escape` or the MyFollows icon — return to the feed
 
 The player fills the browser window without requesting browser fullscreen.
 Plain title/channel text sits below the video, aligned to its left edge, with
@@ -435,7 +442,7 @@ Those cases may require changing the extension's Space shortcut.
 Offline conflict checks: `python3 tests/keyboard_conflict_browser.py` uses
 simulated extension handlers, not the user's browser profile.
 
-In **Rate video**, click a star or press **1–5** to score the video. Press **Enter** or choose **Save & next** to save the score before advancing. Failed saves keep the dialog open for retry. AI tags appear below the video and in the rating dialog when available.
+In **Rate video**, click a star or press **1–5** to score the video. Press **Enter** or choose **Save & next** to save the score before advancing. Failed saves keep the dialog open for retry. When AI tags are available, they appear in the rating dialog and the pop-up opened by the **AI info** icon.
 
 Offline browser verification: `python3 tests/tagging_browser.py` for ratings and automatic tags and `python3 tests/playback_browser.py` for window sizing and pause/resume (requires Python Playwright and its Chromium browser; all requests use synthetic fixtures).
 

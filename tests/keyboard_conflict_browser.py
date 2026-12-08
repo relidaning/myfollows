@@ -41,7 +41,9 @@ def main():
 
         page.route("**/*", serve)
         page.goto("http://myfollows.test/")
+        page.get_by_role("button", name="Search", exact=True).click()
         page.evaluate("""() => {
+            document.activeElement.blur();
             window.commands=[];
             ytCommand = command => commands.push(command);
             openPlayer({id:'example',platform:'youtube',title:'Example',labels:[]});

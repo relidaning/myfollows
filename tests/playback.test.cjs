@@ -152,6 +152,7 @@ function context(fetch) {
   const keyboard = {window: {}, document: {activeElement: {tagName: 'BODY'}, addEventListener(name, fn) {keyHandler = fn;}},
     playerOverlay: {classList: {contains: () => true}},
     playerSheet: {classList: {contains: () => false}},
+    playerAiPanel: {contains: () => false},
     goToVideo(delta) {assert.equal(delta, 1); navigations++;}};
   vm.createContext(keyboard);
   vm.runInContext(html.slice(html.indexOf("document.addEventListener('keydown',"), html.indexOf('const PLAY_ICON')), keyboard);
@@ -169,6 +170,6 @@ function context(fetch) {
   assert.equal(navigations, 1);
   assert.doesNotMatch(html, /playsinline loop|&loop=1/);
   assert.doesNotMatch(html, /id="playerProgressTrack"|id="playerSeek"/);
-  assert.equal((html.match(/controls=1&enablejsapi=1/g) || []).length, 2);
+  assert.equal((html.match(/fs=0&controls=1&enablejsapi=1/g) || []).length, 2);
   console.log('Playback: recovery, stale responses, watched state, non-disruptive timeout, and explicit YouTube errors passed');
 })().catch(error => { console.error(error); process.exitCode = 1; });
