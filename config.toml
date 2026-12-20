@@ -1,6 +1,6 @@
 # Keep settings as flat assignments so Compose can read the database directory.
 # Use single quotes for literal database paths.
-db_dir = '/data/nextcloud/lidaning/db/myfollows'
+db_dir = '/data/apps/myfollows/runtime-db'
 db_filename = 'videos.db'
 
 # Matching uppercase environment variables override operational settings.
