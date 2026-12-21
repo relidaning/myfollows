@@ -229,6 +229,18 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         WHERE v.playback_skipped = 0 AND v.interest_score IS NOT NULL
     """)
 
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS video_interactions (
+            id INTEGER PRIMARY KEY,
+            video_id TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            value INTEGER,
+            created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ','now')),
+            feed_type TEXT,
+            position INTEGER,
+            recommendation_version TEXT
+        )
+    """)
     creator_info = list(conn.execute("PRAGMA table_info(creators)"))
     creator_cols = {row[1] for row in creator_info}
     key_columns = {row[1] for row in creator_info if row[5]}

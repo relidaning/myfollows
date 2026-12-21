@@ -23,6 +23,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+import recommendations
 import common
 import runtime
 import sync_state
@@ -209,6 +210,10 @@ def _json_gz(request: Request, data: dict) -> Response:
 
 @route("/api/videos", methods=["GET"])
 async def api_videos(request: Request) -> Response:
+    return _list_videos(request)
+
+
+def _list_videos(request, recommended=False):
     page_limit = request.query_params.get('limit')
     cursor = request.query_params.get('cursor')
     search = request.query_params.get('q', '').strip().casefold()
@@ -219,7 +224,7 @@ async def api_videos(request: Request) -> Response:
             if not 1 <= page_limit <= 200:
                 raise ValueError()
         if cursor:
-            if page_limit is None or len(cursor) > 2048:
+            if recommended or page_limit is None or len(cursor) > 2048:
                 raise ValueError()
             position = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
             if not isinstance(position, list) or len(position) != 2 or not all(isinstance(v, str) for v in position):
@@ -285,19 +290,36 @@ async def api_videos(request: Request) -> Response:
                   AND INSTR(CASEFOLD(tag.value), ?) > 0
             ))""")
         params.extend([search, search, search])
+    if recommended:
+        conditions.extend(["v.interest_score IS NULL", "v.watched = 0"])
     if position:
         conditions.append("(COALESCE(v.published_at, ''), v.id) < (?, ?)")
         params.extend(position)
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
-    query += " ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC"
-    if page_limit is not None:
-        query += ' LIMIT ?'
-        params.append(page_limit + 1)
-
     conn = _db()
     conn.create_function('CASEFOLD', 1, lambda value: (value or '').casefold(), deterministic=True)
-    rows = conn.execute(query, params).fetchall()
+    reasons = {}
+    if recommended:
+        started = time.monotonic()
+        page_limit = page_limit or 50
+        try:
+            conn.execute("BEGIN")
+            reasons = dict(recommendations.select_picks(conn, query, params, page_limit))
+            placeholders = ','.join('?' for _ in reasons)
+            by_id = {row[0]: row for row in conn.execute(
+                query + f" AND v.id IN ({placeholders})", [*params, *reasons])}
+            rows = [by_id[vid] for vid in reasons]
+        except Exception:
+            conn.close()
+            raise
+        _log.info("For You picks=%d elapsed_ms=%.1f", len(rows), (time.monotonic()-started)*1000)
+    else:
+        query += " ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC"
+        if page_limit is not None:
+            query += ' LIMIT ?'
+            params.append(page_limit + 1)
+        rows = conn.execute(query, params).fetchall()
     has_more = page_limit is not None and len(rows) > page_limit
     if page_limit is not None:
         rows = rows[:page_limit]
@@ -311,6 +333,8 @@ async def api_videos(request: Request) -> Response:
 
     videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted", "has_summary"], row)) for row in rows]
     for v in videos:
+        if recommended:
+            v["reason"] = reasons[v["id"]]
         v["watched"] = bool(v["watched"])
         v["starred"] = bool(v["starred"])
         v["watch_later"] = bool(v["watch_later"])
@@ -331,7 +355,34 @@ async def api_videos(request: Request) -> Response:
 
 @route("/api/videos/recommended", methods=["GET"])
 async def api_recommended(request: Request) -> Response:
-    return JSONResponse({"error": "Recommendations are paused during data collection."}, status_code=403)
+    return await asyncio.to_thread(_list_videos, request, True)
+
+
+@route("/api/interactions", methods=["POST"])
+async def api_interactions(request: Request) -> Response:
+    body = await request.json()
+    events = body.get("events") if isinstance(body, dict) else None
+    if not isinstance(events, list) or not 1 <= len(events) <= 100:
+        return JSONResponse({"error": "Invalid batch"}, status_code=400)
+    rows = []
+    for event in events:
+        if (not isinstance(event, dict) or event.get("type") not in ("impression", "play_start")
+                or event.get("feed") not in ("latest", "for_you")
+                or type(event.get("position")) is not int or not 1 <= event["position"] <= 1000000
+                or not isinstance(event.get("id"), str)):
+            return JSONResponse({"error": "Invalid interaction"}, status_code=400)
+        rows.append((event["type"], event["feed"], event["position"],
+                     "local-v1" if event["feed"] == "for_you" else None, event["id"]))
+    conn = _db()
+    try:
+        with conn:
+            conn.executemany("""
+                INSERT INTO video_interactions(video_id,event_type,feed_type,position,recommendation_version)
+                SELECT id,?,?,?,? FROM videos WHERE id = ?
+            """, rows)
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
 
 
 @route("/api/videos/{video_id}/skip_playback", methods=["POST"])
@@ -344,6 +395,7 @@ async def api_skip_playback(request: Request) -> Response:
             updated = conn.execute("UPDATE videos SET playback_skipped = 1 WHERE id = ?", (video_id,))
             if not updated.rowcount:
                 return JSONResponse({"error": "Unknown video."}, status_code=404)
+            conn.execute("INSERT INTO video_interactions(video_id,event_type) VALUES (?, 'skip_playback')", (video_id,))
     finally:
         conn.close()
     return JSONResponse({"ok": True})
@@ -355,10 +407,12 @@ async def api_play_completed(request: Request) -> Response:
     conn = _db()
     try:
         with conn:
-            conn.execute(
+            updated = conn.execute(
                 "UPDATE videos SET play_count = play_count + 1 WHERE id = ? AND playback_skipped = 0",
                 (video_id,),
             )
+            if updated.rowcount:
+                conn.execute("INSERT INTO video_interactions(video_id,event_type) VALUES (?, 'play_completed')", (video_id,))
     finally:
         conn.close()
     return JSONResponse({"ok": True})
@@ -376,6 +430,28 @@ async def api_toggle_watched(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
+def _save_feedback(video_id, field, value, event, exposure=None):
+    feed = position = version = None
+    if isinstance(exposure, dict) and exposure.get("id") == video_id:
+        if (exposure.get("feed") in ("latest", "for_you")
+                and type(exposure.get("position")) is int and 1 <= exposure["position"] <= 1000000):
+            feed, position = exposure["feed"], exposure["position"]
+            version = "local-v1" if feed == "for_you" else None
+    conn = _db()
+    try:
+        with conn:
+            updated = conn.execute(f"UPDATE videos SET {field} = ? WHERE id = ?", (value, video_id))
+            if not updated.rowcount:
+                return JSONResponse({"error": "Unknown video."}, status_code=404)
+            conn.execute("""
+                INSERT INTO video_interactions(video_id,event_type,value,feed_type,position,recommendation_version)
+                VALUES (?,?,?,?,?,?)
+            """, (video_id, event, value, feed, position, version))
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
+
+
 @route("/api/videos/{video_id}/starred", methods=["POST"])
 async def api_toggle_starred(request: Request) -> Response:
     """Body {"starred": true|false} — a plain bookmark flag, independent of
@@ -384,11 +460,7 @@ async def api_toggle_starred(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     body = await request.json()
     starred = bool(body.get("starred", True))
-    conn = _db()
-    conn.execute("UPDATE videos SET starred = ? WHERE id = ?", (1 if starred else 0, video_id))
-    conn.commit()
-    conn.close()
-    return JSONResponse({"ok": True})
+    return _save_feedback(video_id, "starred", starred, "starred")
 
 
 @route("/api/videos/{video_id}/watch_later", methods=["POST"])
@@ -401,11 +473,7 @@ async def api_toggle_watch_later(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     body = await request.json()
     watch_later = bool(body.get("watch_later", True))
-    conn = _db()
-    conn.execute("UPDATE videos SET watch_later = ? WHERE id = ?", (1 if watch_later else 0, video_id))
-    conn.commit()
-    conn.close()
-    return JSONResponse({"ok": True})
+    return _save_feedback(video_id, "watch_later", watch_later, "watch_later")
 
 
 @route("/api/videos/{video_id}/score", methods=["POST"])
@@ -419,11 +487,8 @@ async def api_set_score(request: Request) -> Response:
         score = int(score)
         if not 1 <= score <= 5:
             return JSONResponse({"error": "score must be 1-5 or null"}, status_code=400)
-    conn = _db()
-    conn.execute("UPDATE videos SET interest_score = ? WHERE id = ?", (score, video_id))
-    conn.commit()
-    conn.close()
-    return JSONResponse({"ok": True})
+    event = "rating" if score is not None else "rating_cleared"
+    return _save_feedback(video_id, "interest_score", score, event, body.get("exposure"))
 
 
 @route("/api/videos/{video_id}/labels", methods=["POST"])

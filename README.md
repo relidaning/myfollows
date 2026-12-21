@@ -389,7 +389,8 @@ project's `.mcp.json`.
 | `POST /api/videos/{id}/labels` | Disabled. Tags are generated automatically. |
 | `POST /api/videos/{id}/starred` | Body `{"starred": true\|false}` — plain bookmark flag, independent of watched/score, for a later review pass |
 | `POST /api/videos/{id}/watch_later` | Body `{"watch_later": true\|false}` — queue flag for long videos, independent of starred/score |
-| `GET /api/videos/recommended` | Paused during data collection. |
+| `GET /api/videos/recommended` | Ranked selection of unwatched, unrated videos. Same filters as Latest, default limit 50, maximum 200, no cursor. |
+| `POST /api/interactions` | Batch of up to 100 visible-card impressions or playback starts with video ID, feed and one-based position. |
 | `GET /api/creators?platform=` | Creators (name, avatar, unread/unwatched counts) for the sidebar, optionally filtered by platform |
 | `GET /api/play/{id}` | Proxies a **Douyin** video's actual playable stream (see below) — YouTube videos instead play via the official `youtube.com/embed/{id}` iframe, no proxying needed |
 | `POST /api/videos/{id}/refresh_play_url` | Re-fetches this one video's `play_url` even if already populated — for a 403 caused by an *expired* signed CDN URL, not a missing one (see gotcha below); `/api/backfill` only targets rows where `play_url` is empty |
@@ -399,7 +400,7 @@ project's `.mcp.json`.
 ## Keyboard shortcuts (ui.html)
 
 On a phone, swipe in from the left edge of the main feed to open its menu. On a channel page, that gesture goes back to the screen where you selected the channel.
-The MyFollows icon returns to the main feed. Open **Settings** from the menu and swipe in from the left edge to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
+The MyFollows icon returns to the main feed. On desktop, click **Settings** next to Search. On phones, swipe in from the left edge to open the menu, then tap **Settings**. Swipe in from the left edge again to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
 **Sync** is in Settings. Use the magnifying glass to search and **×** to clear the search and close its bar.
 Swipe left in the player or swipe in from its left edge to return to the main feed. For YouTube, start on the header or beside the embedded video.
 
@@ -527,12 +528,36 @@ unscored video's star row looked like it wasn't rendering at all. Fixed by
 matching the visible-but-secondary treatment already used for `.user`/
 `.date` elsewhere (`var(--text-dim)`).
 
-## Rating data collection
+## For You and rating history
 
-MyFollows saves each 1–5 interest score on the video and stores the Ollama-generated
-tags with its summary. This gives the future recommendation model rated videos
-to learn from. Earlier manual labels are retained in the database. The feed
-remains chronological during data collection.
+**Latest** is the default chronological feed. **For You** selects up to 50
+unwatched, unrated videos within your current filters. Each card shows its
+strongest positive match or a discovery label. Select For You again to refresh.
+Closing the player also refreshes the selection. With no ratings it shows
+the newest eligible videos.
+
+The local ranker in `src/web/recommendations.py` learns from your explicit
+scores across both platforms. It matches title words and Chinese character
+pairs, legacy categories, available AI tags and creators within each platform.
+It gives sparse matches less weight, favors recent uploads, penalizes repeated
+creators and reserves every tenth slot for discovery. The ranker uses no
+external API. Missing tags and unwatched videos are not negative feedback.
+
+On first database access the app adds `video_interactions`. Existing scores
+remain usable without inventing historical rating dates. Future ratings,
+clears, star and queue changes, skips and completions are recorded with UTC
+timestamps in the same transaction as the change. The browser also sends
+best-effort impressions (half a card visible) and playback starts. Impressions,
+starts and in-feed ratings include feed and position, and For You adds the
+ranker version. Events stay in the local database until removed. The app
+shares one preference profile across browsers.
+
+Run `python scripts/evaluate_recommendations.py` to compare average top-five
+ratings with Latest using 100 repeatable random 80/20 splits of eligible
+ratings. The evaluation uses the configured database read-only. It measures
+ranking among previously rated items and cannot estimate future engagement.
+The daily UTC log records pick counts and ranking time in milliseconds.
+
 When a YouTube embed reports a playback error or Douyin link recovery fails,
 **Skip** hides the video from the feed and advances without a rating. The `recommendation_feedback` database view
 excludes playback skips, including videos that already have a score and AI tags.

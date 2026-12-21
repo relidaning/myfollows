@@ -8,8 +8,14 @@ from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import unittest
+import logging
+import sys
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+sys.path.insert(0, str(ROOT / 'src/web'))
+import recommendations
 
 
 class TestConnection(sqlite3.Connection):
@@ -35,18 +41,21 @@ class FeedPaginationTests(unittest.TestCase):
                               (f'{i:03}', 'youtube' if i % 2 else 'douyin', 'Straße %_ video' if i == 0 else f'Video {i}',
                                'Alpha' if i % 3 else 'Beta', None if i < 3 else '2026-11-16T12:00:00',
                                i % 2, i % 2, 'ai_tech' if i % 2 else 'english'))
+        self.conn.execute("CREATE TABLE video_interactions(video_id,event_type,value,feed_type,position,recommendation_version)")
+        self.conn.execute("CREATE VIEW recommendation_feedback AS SELECT id video_id, platform, user creator, interest_score, '[]' tags FROM videos WHERE interest_score IS NOT NULL AND playback_skipped=0")
         tree = ast.parse((ROOT / 'src/web/server.py').read_text())
         summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
-        routes = [n for n in tree.body if isinstance(n, ast.AsyncFunctionDef)
-                  and n.name in {'api_videos', 'api_recommended', 'api_set_labels', 'api_skip_playback'}]
+        routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
+                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
-        scope = dict(Request=object, Response=object, base64=base64, binascii=binascii, json=json,
+        scope = dict(recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
                      _VIDEO_COLUMNS=self.columns,
                      _db=lambda: self.conn, _json_gz=lambda request, payload: payload,
                      JSONResponse=lambda payload, status_code=200: SimpleNamespace(payload=payload, status_code=status_code))
         exec(compile(ast.Module(body=[summary_sql, *routes], type_ignores=[]), '<feed-test>', 'exec'), scope)
+        self.scope = scope
         self.route = scope['api_videos']
         self.recommended_route = scope['api_recommended']
         self.label_route = scope['api_set_labels']
@@ -93,8 +102,24 @@ class FeedPaginationTests(unittest.TestCase):
         combined = self.page(limit='1', has_summary='true', platform='douyin', q='STRASSE')
         self.assertEqual([video['id'] for video in combined['videos']], ['000'])
 
-    def test_recommendations_and_manual_tag_writes_are_disabled(self):
-        self.assertEqual(asyncio.run(self.recommended_route(None)).status_code, 403)
+    def test_picks(self):
+        def picks(**params):
+            self.conn.commit()
+            return self.scope['_list_videos'](SimpleNamespace(query_params=params), True)
+        self.assertEqual(picks(limit='1')['videos'][0]['id'], '122')
+        for vid in ('003', '009', '015'):
+            self.scope['_save_feedback'](vid, 'interest_score', 5, 'rating')
+        self.conn.execute("UPDATE videos SET watched=1 WHERE id='117'")
+        self.conn.execute("UPDATE videos SET playback_skipped=1 WHERE id='111'")
+        page = picks(platform='youtube', limit='5')
+        self.assertFalse(page['has_more'])
+        self.assertEqual(page['videos'][0]['id'], '105')
+        self.assertEqual(page['videos'][0]['reason'], 'Creator you like')
+        self.assertEqual(len(set(v['id'] for v in page['videos'])), 5)
+        self.assertEqual(picks(q='missing')['videos'], [])
+        self.assertEqual(self.conn.execute('SELECT count(*) FROM video_interactions').fetchone()[0], 3)
+
+    def test_manual_tag_writes_are_disabled(self):
         self.assertEqual(asyncio.run(self.label_route(None)).status_code, 403)
         self.assertEqual(self.conn.execute("SELECT labels FROM videos WHERE id='000'").fetchone()[0], 'english')
 

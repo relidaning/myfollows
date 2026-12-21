@@ -183,6 +183,10 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 
   main { flex: 1; min-width: 0; padding: 20px; }
 
+  #feedModes { display:flex; gap:6px; margin-bottom:16px; }
+  #feedModes button { min-height:44px; padding:0 18px; border-radius:22px; color:var(--text-dim); }
+  #feedModes [aria-pressed="true"] { background:var(--cyan); color:var(--bg); }
+  .pick-reason { color:var(--cyan); font-size:12px; margin-bottom:4px; }
   #grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
@@ -817,6 +821,10 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 
 
   <main>
+    <div id="feedModes" role="group" aria-label="Feed order">
+      <button data-feed="latest" aria-pressed="true">Latest</button>
+      <button data-feed="for_you" aria-pressed="false">For You</button>
+    </div>
     <div id="channelHeader" class="hidden">
       <span>Showing <strong id="channelHeaderName"></strong></span>
       <button id="channelUnlistBtn"></button>
@@ -1486,6 +1494,7 @@ function showBadge(text) {
 function markPlayingVideoWatched() {
   const v = currentVideo;
   if (!v) return;
+  if (!playbackCycleStarted && v.exposure) sendInteractions([{...v.exposure, type: 'play_start'}]);
   playbackCycleStarted = true;
   if (v.watched) return;
   v.watched = true;
@@ -1686,7 +1695,10 @@ function closePlayer() {
   currentVideo = null;
   currentPlatform = null;
   playerYtNotice.textContent = '';
+  // Release focus before the hidden Home button can capture Space on a quick reopen.
+  if (playerOverlay.contains(document.activeElement)) document.activeElement.blur();
   setPlayerVisible(false);
+  if (feedMode === 'for_you') loadVideos();
   showPlayerAiPanel(false);
   closeSheet(); // reset for next open — otherwise the sheet could reopen already-expanded on an unrelated video
   unlockBodyScroll();
@@ -1905,7 +1917,7 @@ function scoreFirstVideo(score) {
 document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
   if (e.target?.closest?.('#playerUnfollowDialog, #feedMenu')) return;
   if ((e.key === ' ' || e.code === 'Space') &&
-      e.target?.closest?.('#feedHeader button, #creatorPagination button, #playerHome, #playerFallback button, #playerAiToggle')) return;
+      e.target?.closest?.('#feedModes button, #feedHeader button, #creatorPagination button, #playerHome, #playerFallback button, #playerAiToggle')) return;
   if ((e.key === ' ' || e.code === 'Space') &&
       (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey)) return;
   if (e.key === 'Escape') {
@@ -1991,6 +2003,7 @@ function card(v) {
       <span class="play-hint">${PLAY_ICON}</span>
     </button>
     <div class="meta">
+      ${v.reason ? `<div class="pick-reason">${escapeHtml(v.reason)}</div>` : ''}
       <div class="title">${escapeHtml(v.title || '(untitled)')}</div>
       <div class="row">
         <span class="user" data-user="${escapeHtml(v.user)}">
@@ -2010,11 +2023,12 @@ async function setScore(video, score) {
   const response = await fetch(`/api/videos/${encodeURIComponent(video.id)}/score`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ score }),
+    body: JSON.stringify({ score, exposure: video.exposure }),
   });
   if (!response.ok) throw new Error('Could not save score');
+  if (feedMode === 'for_you' && !playerOverlay.classList.contains('show')) loadVideos();
   if (video.watched) {
-    if (unwatchedOnly.checked) loadVideos();
+    if (feedMode === 'latest' && unwatchedOnly.checked) loadVideos();
     loadCreators();
   }
 }
@@ -2328,6 +2342,35 @@ let currentVideos = [];
 
 // Fetch only the current batch, with a cursor stable across watched removals.
 const FEED_BATCH_SIZE = 50;
+let feedMode = 'latest';
+const modeButtons = document.querySelectorAll('#feedModes button');
+modeButtons.forEach(button => button.addEventListener('click', () => {
+  feedMode = button.dataset.feed;
+  modeButtons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
+  window.scrollTo(0, 0);
+  loadVideos();
+}));
+
+function sendInteractions(events) {
+  if (!events.length) return;
+  fetch('/api/interactions', {
+    method: 'POST', headers: {'Content-Type': 'application/json'},
+    body: JSON.stringify({events}), keepalive: true
+  }).then(response => {
+    if (!response.ok) console.warn('Interaction recording failed', response.status);
+  }).catch(() => console.warn('Interaction recording unavailable'));
+}
+
+const impressions = new IntersectionObserver(entries => {
+  const events = [];
+  for (const {target, intersectionRatio} of entries) {
+    if (intersectionRatio < .5 || !target.isConnected || document.hidden ||
+        playerOverlay.classList.contains('show')) continue;
+    impressions.unobserve(target);
+    events.push({...target.exposure, type: 'impression'});
+  }
+  sendInteractions(events);
+}, {threshold: .5});
 let feedGeneration = 0;
 let feedCursor = null;
 let feedHasMore = false;
@@ -2383,7 +2426,7 @@ async function loadMoreVideos() {
   updateFeedFooter();
   feedRequestPromise = (async () => {
     try {
-      const url = '/api/videos?' + params.toString();
+      const url = (feedMode === 'for_you' ? '/api/videos/recommended?' : '/api/videos?') + params.toString();
       const res = await fetch(url, {signal: controller.signal});
       if (!res.ok) throw new Error('Could not load videos');
       const data = await res.json();
@@ -2398,7 +2441,13 @@ async function loadMoreVideos() {
       });
       currentVideos.push(...page);
       const fragment = document.createDocumentFragment();
-      page.forEach(v => fragment.appendChild(card(v)));
+      page.forEach((v, index) => {
+        const element = card(v);
+        v.exposure = {id: v.id, feed: feedMode, position: currentVideos.length - page.length + index + 1};
+        element.exposure = v.exposure;
+        fragment.appendChild(element);
+        impressions.observe(element);
+      });
       grid.appendChild(fragment);
       if (playerOverlay.classList.contains('show')) {
         const queued = new Set(playerVideos.map(v => v.id));
@@ -2444,6 +2493,7 @@ function loadVideos() {
   feedError = false;
   feedParams = nextParams;
   currentVideos = [];
+  impressions.disconnect();
   grid.replaceChildren();
   empty.style.display = 'none';
   return loadMoreVideos();
