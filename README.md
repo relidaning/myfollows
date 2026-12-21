@@ -400,7 +400,7 @@ project's `.mcp.json`.
 ## Keyboard shortcuts (ui.html)
 
 On a phone, swipe in from the left edge of the main feed to open its menu. On a channel page, that gesture goes back to the screen where you selected the channel.
-The MyFollows icon returns to the main feed. On desktop, click **Settings** next to Search. On phones, swipe in from the left edge to open the menu, then tap **Settings**. Swipe in from the left edge again to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
+The MyFollows icon returns to the main feed. Open **Settings** from the menu and swipe in from the left edge to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
 **Sync** is in Settings. Use the magnifying glass to search and **×** to clear the search and close its bar.
 Swipe left in the player or swipe in from its left edge to return to the main feed. For YouTube, start on the header or beside the embedded video.
 
