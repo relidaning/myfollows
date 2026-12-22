@@ -513,24 +513,29 @@ async def video_frames(video_id: str) -> dict:
     if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
         return {}
     async with _headless_lock:
-        ctx = await _get_headless_context(fresh=False)
-        page = await ctx.new_page()
-        try:
-            response = await page.goto(f"https://www.youtube.com/watch?v={video_id}",
-                                       wait_until="domcontentloaded", timeout=15000)
-            if response is None or not response.ok:
-                return {}
+        for attempt in range(2):
+            page = None
             try:
-                await page.wait_for_function("""id => {
-                    const player = document.querySelector('#movie_player');
-                    return player?.getVideoData?.()?.video_id === id &&
-                           !player.classList.contains('ad-showing');
-                }""", arg=video_id, timeout=8000)
-            except PlaywrightTimeoutError:
-                return {}
-            return {"images": await capture_frames(page, "#movie_player:not(.ad-showing) video.html5-main-video")}
-        finally:
-            await page.close()
+                ctx = await _get_headless_context(fresh=False)
+                page = await ctx.new_page()
+                response = await page.goto(f"https://www.youtube.com/watch?v={video_id}",
+                                           wait_until="domcontentloaded", timeout=15000)
+                if response is None or not response.ok:
+                    return {}
+                images = await capture_frames(
+                    page, "#movie_player:not(.ad-showing) video.html5-main-video", youtube_id=video_id)
+                return {"images": images} if images else await _watch_text(page, video_id)
+            except PlaywrightError as exc:
+                if attempt or not (page is None or page.is_closed() or
+                                   "closed" in str(exc).lower() or "crash" in str(exc).lower()):
+                    raise
+                _log.warning("YouTube frame page closed, reopening once")
+            finally:
+                if page is not None and not page.is_closed():
+                    try:
+                        await page.close()
+                    except PlaywrightError:
+                        pass
 
 
 async def video_text(video_id: str) -> dict:
@@ -543,37 +548,45 @@ async def video_text(video_id: str) -> dict:
         try:
             await page.goto(f"https://www.youtube.com/watch?v={video_id}",
                             wait_until="domcontentloaded", timeout=20000)
-            try:
-                player = await page.wait_for_function("""(id) => [
-                    document.querySelector('#movie_player')?.getPlayerResponse?.(),
-                    window.ytInitialPlayerResponse,
-                ].find(response => response?.videoDetails?.videoId === id)""",
-                    arg=video_id, timeout=8000)
-            except PlaywrightTimeoutError:
-                return {}
-            return await player.evaluate("""async (response) => {
-                const description = response.videoDetails.shortDescription?.slice(0, 5000) || '';
-                const tracks = response.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
-                const track = tracks.find(t => t.kind !== 'asr') || tracks[0];
-                if (track) {
-                    const url = new URL(track.baseUrl);
-                    if (url.origin === location.origin && url.pathname === '/api/timedtext') {
-                        url.searchParams.set('fmt', 'json3');
-                        try {
-                            const res = await fetch(url, {signal: AbortSignal.timeout(8000)});
-                            if (res.ok) {
-                                const captions = (await res.json()).events
-                                    .flatMap(event => (event.segs || []).map(seg => seg.utf8))
-                                    .join(' ').trim();
-                                if (captions) return {captions: captions.slice(0, 48000), description};
-                            }
-                        } catch {}
-                    }
-                }
-                return {description};
-            }""")
+            return await _watch_text(page, video_id)
         finally:
             await page.close()
+
+
+async def _watch_text(page, video_id):
+    # Direct evaluation works with Trusted Types, unlike wait_for_function.
+    player = await page.evaluate_handle("""async id => {
+        for (let i = 0; i < 32; i++) {
+            const item = [document.querySelector('#movie_player')?.getPlayerResponse?.(),
+                          window.ytInitialPlayerResponse]
+                .find(response => response?.videoDetails?.videoId === id);
+            if (item) return item;
+            await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        return null;
+    }""", video_id)
+    return await player.evaluate("""async (response) => {
+        if (!response) return {};
+        const description = response.videoDetails.shortDescription?.slice(0, 5000) || '';
+        const tracks = response.captions?.playerCaptionsTracklistRenderer?.captionTracks || [];
+        const track = tracks.find(t => t.kind !== 'asr') || tracks[0];
+        if (track) {
+            const url = new URL(track.baseUrl);
+            if (url.origin === location.origin && url.pathname === '/api/timedtext') {
+                url.searchParams.set('fmt', 'json3');
+                try {
+                    const res = await fetch(url, {signal: AbortSignal.timeout(8000)});
+                    if (res.ok) {
+                        const captions = (await res.json()).events
+                            .flatMap(event => (event.segs || []).map(seg => seg.utf8))
+                            .join(' ').trim();
+                        if (captions) return {captions: captions.slice(0, 48000), description};
+                    }
+                } catch {}
+            }
+        }
+        return {description};
+    }""")
 
 
 async def unsubscribe(video_id: str) -> dict:

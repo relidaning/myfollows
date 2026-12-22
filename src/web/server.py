@@ -23,6 +23,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
+import comments
 import recommendations
 import common
 import runtime
@@ -272,13 +273,13 @@ def _list_videos(request, recommended=False):
         # labels is a comma-joined string (e.g. "ai_tech,programming") — match
         # label_param as one of the comma-separated entries, not a substring
         # of a different label name.
-        conditions.append("(',' || v.labels || ',') LIKE ?")
-        params.append(f"%,{label_param},%")
+        conditions.append("instr(',' || v.labels || ',', ?) > 0")
+        params.append(f",{label_param},")
     ai_label = request.query_params.get('ai_label', '').strip().casefold()
     if ai_label:
         conditions.append("""EXISTS (
             SELECT 1 FROM video_summaries AS s, json_each(s.tags) AS tag
-            WHERE s.video_id = v.id AND s.status = 'ready' AND CASEFOLD(tag.value) = ?
+            WHERE s.video_id = v.id AND s.status IN ('ready','classified') AND CASEFOLD(tag.value) = ?
         )""")
         params.append(ai_label)
     if search:
@@ -430,7 +431,7 @@ async def api_toggle_watched(request: Request) -> Response:
     return JSONResponse({"ok": True})
 
 
-def _save_feedback(video_id, field, value, event, exposure=None):
+def _save_feedback(video_id, field, value, event, exposure=None, labels=None):
     feed = position = version = None
     if isinstance(exposure, dict) and exposure.get("id") == video_id:
         if (exposure.get("feed") in ("latest", "for_you")
@@ -443,6 +444,8 @@ def _save_feedback(video_id, field, value, event, exposure=None):
             updated = conn.execute(f"UPDATE videos SET {field} = ? WHERE id = ?", (value, video_id))
             if not updated.rowcount:
                 return JSONResponse({"error": "Unknown video."}, status_code=404)
+            if labels is not None:
+                conn.execute("UPDATE videos SET labels = ? WHERE id = ?", (labels, video_id))
             conn.execute("""
                 INSERT INTO video_interactions(video_id,event_type,value,feed_type,position,recommendation_version)
                 VALUES (?,?,?,?,?,?)
@@ -488,12 +491,18 @@ async def api_set_score(request: Request) -> Response:
         if not 1 <= score <= 5:
             return JSONResponse({"error": "score must be 1-5 or null"}, status_code=400)
     event = "rating" if score is not None else "rating_cleared"
-    return _save_feedback(video_id, "interest_score", score, event, body.get("exposure"))
+    labels = None
+    if "labels" in body:
+        items = body["labels"]
+        if not isinstance(items, list) or any(not isinstance(t, str) or "," in t or "，" in t for t in items):
+            return JSONResponse({"error": "Expected a list of individual tags."}, status_code=400)
+        labels = ",".join(dict.fromkeys(t.strip() for t in items if t.strip()))
+    return _save_feedback(video_id, "interest_score", score, event, body.get("exposure"), labels)
 
 
 @route("/api/videos/{video_id}/labels", methods=["POST"])
 async def api_set_labels(request: Request) -> Response:
-    return JSONResponse({"error": "Video tags are generated automatically."}, status_code=403)
+    return JSONResponse({"error": "Save personal tags with the video score."}, status_code=403)
 
 
 _creator_removals: dict[str, dict] = {}
@@ -810,9 +819,101 @@ def _scheduled_sync_loop() -> None:
         _sync_both_platforms("Scheduled")
 
 
+def _local_comment_request(request):
+    """Use the shared host key only for direct, same-origin requests from this machine."""
+    headers = request.headers
+    host = headers.get("host", "").lower()
+    if not request.client or request.client.host not in ("127.0.0.1", "::1"):
+        return False
+    if host not in {f"{name}:{runtime.PORT}" for name in ("localhost", "127.0.0.1", "[::1]")}:
+        return False
+    if any(name.startswith("x-forwarded-") or name in ("forwarded", "x-real-ip", "via") for name in headers):
+        return False
+    if headers.get("x-myfollows-comments") != "1" or headers.get("sec-fetch-site", "same-origin") != "same-origin":
+        return False
+    origin = headers.get("origin")
+    return (request.method == "GET" and origin is None) or origin == f"http://{host}"
+
+
+def _comment_key(request):
+    if _local_comment_request(request):
+        return common.posting_key()
+    key = request.headers.get("X-Comment-Key")
+    return key if common.comment_access(key) else None
+
+
+@route("/api/videos/{video_id}/comments", methods=["GET", "POST"])
+async def video_comments(request: Request) -> Response:
+    vid = request.path_params["video_id"]
+    posting = request.method == "POST"
+    args = {}
+    if posting:
+        key = _comment_key(request)
+        if not key:
+            return JSONResponse({"error": "Check your posting key."}, status_code=403)
+        body = await request.json()
+        text = body.get("text") if isinstance(body, dict) else None
+        if not isinstance(text, str) or not 1 <= len(text.strip()) <= 500:
+            return JSONResponse({"error": "Enter 1–500 characters."}, status_code=400)
+        args = {"text": text.strip(), "key": key}
+    conn = _db()
+    try:
+        video = conn.execute("SELECT platform,title FROM videos WHERE id=?", (vid,)).fetchone()
+    finally:
+        conn.close()
+    if not video:
+        return JSONResponse({"error": "Unknown video."}, status_code=404)
+    platform, title = video
+    result = await call_tool("video_comments", platform=platform, video_id=vid, **args)
+    if not posting:
+        result["requires_key"] = not _local_comment_request(request)
+    if posting and result.get("posted"):
+        comments.remember(vid, platform, title, result["posted"])
+    return JSONResponse(result, status_code=502 if "error" in result else 200)
+
+
+@route("/api/replies", methods=["GET", "POST"])
+async def reply_inbox(request: Request) -> Response:
+    if not _comment_key(request):
+        return JSONResponse({"error": "Enter your posting key."}, status_code=403)
+    if request.method == "POST":
+        ids = (await request.json()).get("seen")
+        if not isinstance(ids, list) or len(ids) > 100 or not all(type(i) is int for i in ids):
+            return JSONResponse({"error": "Invalid reply list."}, status_code=400)
+        conn = _db()
+        try:
+            with conn:
+                conn.executemany("UPDATE comment_replies SET seen=1 WHERE rowid=?", [(i,) for i in ids])
+        finally:
+            conn.close()
+    return JSONResponse(comments.inbox(), headers={"Cache-Control": "no-store"})
+
+
 @route("/api/videos/{video_id}/summary", methods=["GET"])
 async def api_summary(request: Request) -> Response:
     return JSONResponse(summaries.get_summary(request.path_params["video_id"]))
+
+
+@route("/api/videos/{video_id}/summary/retry", methods=["POST"])
+async def retry_summary(request: Request) -> Response:
+    if not runtime.SUMMARY_ENABLED:
+        return JSONResponse({"error": "AI summaries are disabled."}, status_code=409)
+    conn = _db()
+    try:
+        with conn:
+            result = conn.execute("""
+                UPDATE video_summaries SET status='pending', attempts=0, retry_at=0
+                WHERE video_id=? AND status IN ('failed','unavailable','classified')
+            """, (request.path_params["video_id"],))
+        return JSONResponse({"queued": bool(result.rowcount)}, status_code=202 if result.rowcount else 409)
+    finally:
+        conn.close()
+
+
+@route("/api/summaries/status", methods=["GET"])
+async def summary_status(request: Request) -> Response:
+    data = await asyncio.to_thread(summaries.dashboard)
+    return JSONResponse(data, headers={"Cache-Control": "no-store"})
 
 
 @route("/api/summaries/backfill", methods=["POST"])
@@ -832,6 +933,8 @@ app = Starlette(routes=routes, exception_handlers={ToolUnavailable: tool_error})
 
 if __name__ == "__main__":
     runtime.configure_logging()
+    common.posting_key()
+    threading.Thread(target=comments.worker, args=(call_tool,), daemon=True, name="replies").start()
     _log.info("Application started")
     threading.Thread(target=_scheduled_sync_loop, daemon=True).start()
     if runtime.SUMMARY_ENABLED:

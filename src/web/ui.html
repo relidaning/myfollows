@@ -20,8 +20,8 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     if (event.key !== ' ' && event.code !== 'Space') return;
     if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey) return;
     if (!document.getElementById('playerOverlay')?.classList.contains('show')) return;
-    if (document.getElementById('playerUnfollowDialog')?.open ||
-        event.target?.closest?.('#playerHome, #playerFallback button, #playerAiControls')) return;
+    if (document.getElementById('discussion')?.open || document.getElementById('playerUnfollowDialog')?.open ||
+        event.target?.closest?.('#playerHome, #commentsButton, #playerFallback button, #playerAiControls')) return;
     if (typeof window.myfollowsKeydown !== 'function') return;
     const isEditing = node => node &&
       (['INPUT', 'TEXTAREA', 'SELECT'].includes(node.tagName) || node.isContentEditable);
@@ -103,6 +103,15 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   #menuSettings { width: 100%; min-height: 44px; text-align: left; }
   body:has(#feedMenu[open]) { overflow: hidden; }
   body.settings-open #searchToggle, body.settings-open #feedSearch { display: none; }
+  #desktopSettings { display: none; }
+  @media (min-width: 861px) and (hover: hover) and (pointer: fine) {
+    body:not(.settings-open) .app-bar { grid-template-columns: minmax(0, 1fr) 44px auto; }
+    body:not(.settings-open) #desktopSettings {
+      display: block; min-height: 36px;
+      background: var(--panel); border: 1px solid var(--line);
+    }
+    body:not(.settings-open) #desktopSettings:hover { border-color: var(--text-dim); }
+  }
 
   select, button {
     font: inherit; color: var(--text);
@@ -183,6 +192,45 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 
   main { flex: 1; min-width: 0; padding: 20px; }
 
+  #feedModes #repliesButton { color:var(--cyan); margin-left:auto; padding:0 9px; }
+  #discussion {
+    width:min(520px, 94vw); max-height:88dvh; padding:18px; border:1px solid var(--line);
+    border-radius:16px; color:var(--text); background:var(--panel); overflow-wrap:anywhere;
+    overscroll-behavior:contain; touch-action:pan-y;
+  }
+  #discussion::backdrop { background:#000a; }
+  #discussion.video-discussion::backdrop { background:transparent; }
+  #discussion.video-discussion {
+    margin:0 0 0 auto; width:min(420px, 44vw); height:100dvh; max-height:100dvh;
+    border-radius:0; padding-top:0; padding-bottom:max(18px, env(safe-area-inset-bottom));
+  }
+  #discussion.video-discussion .discussion-bar {
+    position:sticky; top:0; z-index:1; padding:8px 0; background:var(--panel);
+  }
+  body:has(#discussion.video-discussion[open]) #playerCard { width:calc(100vw - min(420px, 44vw)); }
+  @media (orientation:portrait) {
+    #discussion.video-discussion {
+      margin:auto 0 0; width:100%; max-width:100%; height:55dvh; border-radius:16px 16px 0 0;
+    }
+    body:has(#discussion.video-discussion[open]) #playerCard { width:100%; height:45dvh; }
+    body:has(#discussion.video-discussion[open]) #playerInfoOverlay { display:none; }
+  }
+  #keyHelp { color:var(--text-dim); font-size:13px; margin-bottom:12px; }
+  #keyHelp summary { cursor:pointer; }
+  #keyHelp code { user-select:all; }
+  .discussion-bar { display:flex; align-items:center; justify-content:space-between; }
+  #discussion h2 { font-size:20px; margin:0; }
+  #discussion a, #discussion strong { color:var(--cyan); }
+  #discussion textarea, #discussion input {
+    display:block; width:100%; padding:10px; margin:6px 0 12px; font:inherit; font-size:16px;
+    border-radius:8px; border:1px solid var(--line); background:var(--bg); color:inherit;
+  }
+  #commentKeyLabel { display:block; margin-top:14px; }
+  #discussion button { min-height:44px; }
+  #commentSend { width:100%; color:var(--bg); background:var(--cyan); }
+  #discussion article { border-top:1px solid var(--line); padding:14px 0; }
+  #discussion article p { white-space:pre-wrap; margin:6px 0; }
+  #discussionStatus, #commentKeyLabel { color:var(--text-dim); font-size:14px; }
   #feedModes { display:flex; gap:6px; margin-bottom:16px; }
   #feedModes button { min-height:44px; padding:0 18px; border-radius:22px; color:var(--text-dim); }
   #feedModes [aria-pressed="true"] { background:var(--cyan); color:var(--bg); }
@@ -346,6 +394,15 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     background: #000;
   }
   #playerCard video.hidden { display: none; }
+  #playerVideo { cursor: pointer; }
+  /* Keep YouTube's edges, menu and timeline accessible inside the iframe. */
+  #youtubeToggle { display: none; }
+  #playerFrame.playable:not(.hidden) + #youtubeToggle {
+    display: block; position: absolute; z-index: 1;
+    width: var(--toggle-width); height: var(--toggle-height);
+    min-height: 0; padding: 0; border: 0; background: transparent;
+    cursor: pointer; touch-action: none;
+  }
   #youtubeToggle:focus-visible { outline: none; }
   #playerVideo::-webkit-media-controls-fullscreen-button,
   #playerVideo::-webkit-media-controls-mute-button,
@@ -494,6 +551,11 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     background: var(--panel); color: var(--text); font-size: 13px; pointer-events: none;
   }
   #creatorRemovalNotice:empty { display: none; }
+  #playerPersonalTags {
+    width: 100%; box-sizing: border-box; padding: 10px; margin-top: 6px;
+    background: transparent; color: inherit; font-size: 16px;
+    border: 1px solid var(--text-dim); border-radius: 8px;
+  }
   .rating-key-help { margin: 0; color: var(--text-dim); font-size: 12px; line-height: 1.5; }
   #playerRatingStatus { margin: 0; color: var(--coral); font-size: 13px; }
   #playerRatingStatus:empty { display: none; }
@@ -648,13 +710,30 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   }
   #playerTitleRow, #playerLink, #playerChannelRow { max-width: none; }
   #playerOverlay.video-focus #playerInfoOverlay { display: none; }
-  #playerAiControls {
-    --ai-panel-left: max(calc(var(--media-left, 0px) + 8px), env(safe-area-inset-left));
+  #playerAiControls, #commentsButton {
     position: absolute; z-index: 8;
-    left: var(--ai-panel-left);
     bottom: max(calc(var(--media-bottom, 0px) + 48px), env(safe-area-inset-bottom));
   }
-  #playerAiToggle {
+  #commentsButton { right: max(calc(var(--media-inset, 0px) + 8px + var(--comment-clearance, 0px)), env(safe-area-inset-right)); }
+  #commentBadge {
+    position:absolute; top:-5px; right:-4px; min-width:19px; height:19px; padding:0 4px;
+    border-radius:10px; background:var(--cyan); color:var(--bg);
+    font-size:12px; font-weight:700; line-height:19px; text-align:center;
+  }
+  #commentsButton[data-state="error"] #commentBadge { background:var(--coral); }
+  #commentsButton[data-state="loading"] #commentBadge {
+    border:3px solid var(--panel); border-top-color:var(--cyan); background:var(--bg);
+    animation:comment-spin .9s linear infinite;
+  }
+  @keyframes comment-spin { to { transform:rotate(360deg); } }
+  @media (prefers-reduced-motion:reduce) {
+    #commentsButton[data-state="loading"] #commentBadge { animation:none; }
+  }
+  #playerAiControls {
+    --ai-panel-left: max(calc(var(--media-left, 0px) + 8px), env(safe-area-inset-left));
+    left: var(--ai-panel-left);
+  }
+  #playerAiToggle, #commentsButton {
     display: grid; place-items: center;
     width: 44px; height: 44px; padding: 0; border-radius: 14px;
     background: var(--panel); color: var(--text);
@@ -718,6 +797,48 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     .settings-nav a { white-space: nowrap; min-height: 44px; }
   }
 
+  #summaryMonitor {
+    margin-top:14px; padding:16px; border:1px solid var(--line); border-radius:14px;
+    background:var(--panel); font-size:13px; line-height:1.55; color:var(--text-dim);
+    font-variant-numeric:tabular-nums;
+  }
+  #summaryState { color:var(--cyan); font-size:15px; font-weight:600; }
+  #summaryActivity { overflow-wrap:anywhere; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+  #summaryCoverage { margin-top:14px; }
+  #summaryCoverage progress {
+    display:block; width:100%; height:6px; margin:7px 0 13px; appearance:none;
+    border:0; border-radius:6px; overflow:hidden; background:var(--line); accent-color:var(--cyan);
+  }
+  #summaryCoverage progress::-webkit-progress-bar { background:var(--line); }
+  #summaryCoverage progress::-webkit-progress-value { background:var(--cyan); }
+  #summaryCoverage progress::-moz-progress-bar { background:var(--cyan); }
+  #summaryMonitor strong, #summaryMonitor b, #summaryMonitor summary { color:var(--text); }
+  #summaryMonitor details { margin-top:12px; border-top:1px solid var(--line); padding-top:10px; }
+  #summaryMonitor summary { cursor:pointer; }
+  .summary-filter { display:flex; align-items:center; justify-content:space-between; }
+  .summary-filter label { display:flex; align-items:center; gap:5px; min-height:40px; cursor:pointer; }
+  #summaryMonitor #idleOnly { width:16px; height:16px; accent-color:var(--cyan); margin:0; }
+  .job-totals, .chart-times, .activity-key { display:flex; justify-content:space-between; gap:6px; }
+  .job-totals { margin:16px 0; }
+  .job-totals b { display:block; font-size:20px; line-height:1.2; }
+  .activity-key, .chart-times { font-size:11px; flex-wrap:wrap; }
+  .activity-key { justify-content:start; gap:4px 12px; margin:6px 0; }
+  .activity-key span:before { content:""; display:inline-block; width:8px; height:8px; border-radius:2px; margin-right:4px; background:var(--bar); }
+  .activity-key span:first-child, #summaryChart i:first-child { --bar:var(--cyan); }
+  .activity-key span:nth-child(2), #summaryChart i:nth-child(2) { --bar:#e9bd6b; }
+  .activity-key span:nth-child(3), #summaryChart i:nth-child(3) { --bar:var(--coral); }
+  #summaryChart {
+    display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); height:104px;
+    background:repeating-linear-gradient(to top,var(--line) 0 1px,transparent 1px 26px);
+  }
+  #summaryChart button {
+    display:flex; flex-direction:column-reverse; justify-content:flex-start; align-items:stretch;
+    border:0; border-radius:2px; padding:0 1px; min-width:0; height:100%; background:transparent;
+  }
+  #summaryChart button:is(:hover,:focus-visible,[aria-pressed="true"]) { background:var(--line); }
+  #summaryChart i { background:var(--bar); min-height:2px; }
+  #summaryHour { margin:8px 0; color:var(--text); }
+  #summaryEstimate, #summaryLast { margin-top:6px; }
   #creatorSearch { width: 100%; min-height: 44px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line); background: var(--panel); color: var(--text); font: inherit; font-size: 16px; }
   #creatorSearchStatus { color: var(--text-dim); font-size: 12px; margin: 10px 0; }
   #creatorPagination:not([hidden]) {
@@ -751,6 +872,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   <div class="app-bar">
     <button id="feedBrand" class="brand" type="button" aria-label="MyFollows home"><img class="brand-icon" src="/pwa/icon-192.png" alt="" width="32" height="32"><span>MyFollows</span><small id="countLabel"></small></button>
     <button id="searchToggle" class="icon-btn" type="button" aria-label="Search" aria-expanded="false" aria-controls="feedSearch"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.3 15.3 4.2 4.2"/></svg></button>
+    <button id="desktopSettings" type="button" aria-controls="headerControls">Settings</button>
   </div>
   <div id="feedSearch" hidden>
     <input type="search" id="searchBox" aria-label="Search channels and videos" placeholder="Search channels &amp; videos…">
@@ -764,7 +886,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 
 <section id="headerControls" aria-labelledby="settingsTitle">
   <div class="settings-heading"><div><h1 id="settingsTitle" tabindex="-1">Settings</h1><p>Shape your feed and manage who you follow.</p></div><button id="settingsBack">Back to feed</button></div>
-  <nav class="settings-nav" aria-label="Settings sections"><a href="#settings-feed">Feed</a><a href="#settings-creators">Channels &amp; creators</a><a href="#settings-sync">Sync</a><a href="#settings-account">Accounts</a></nav>
+  <nav class="settings-nav" aria-label="Settings sections"><a href="#settings-feed">Feed</a><a href="#settings-creators">Channels &amp; creators</a><a href="#settings-sync">Sync</a><a href="#settings-summaries">AI summaries</a><a href="#settings-account">Accounts</a></nav>
   <div class="settings-columns">
     <div class="settings-column">
       <section class="settings-section" id="settings-feed"><h2>Feed preferences</h2><p>Choose which videos appear in your feed.</p>
@@ -779,7 +901,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <option value="youtube">YouTube</option>
     </select>
     <select id="labelFilter">
-      <option value="">All AI tags</option>
+      <option value="">All tags</option>
     </select>
     <label class="check"><input type="checkbox" id="showUnlisted"> Show unlisted</label>
 
@@ -791,7 +913,33 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
         <div id="syncPlatformStatus" aria-live="polite"></div>
         <p id="syncLibraryTotal"></p>
       </section>
-      <section class="settings-section"><h2>AI summaries</h2>
+      <section class="settings-section" id="settings-summaries"><h2>AI summaries</h2>
+        <div id="summaryMonitor">
+          <div id="summaryState" role="status">Checking worker…</div>
+          <div id="summaryActivity"></div>
+          <div id="summaryCoverage"></div>
+          <div class="job-totals">
+            <span><b id="jobsQueued">–</b>Queued</span>
+            <span><b id="jobsDelayed">–</b>Waiting</span>
+            <span><b id="jobsStopped">–</b>Stopped</span>
+          </div>
+          <div class="summary-filter"><strong>Attempts per hour</strong>
+            <label><input type="checkbox" id="idleOnly"> Idle only</label>
+          </div>
+          <div class="activity-key"><span>Summary</span><span>Tags only</span><span>Unsuccessful</span></div>
+          <div id="summaryChart" role="group" aria-label="Processing history by hour"></div>
+          <div class="chart-times"><span>23 hours ago</span><span>Local time</span><span>Now</span></div>
+          <div id="summaryHour"></div>
+          <div id="summaryMetrics"></div>
+          <div id="summaryEstimate"></div>
+          <div id="summaryLast"></div>
+          <details><summary>Sources and retry details</summary>
+            <div id="summarySources"></div>
+            <div id="summaryRetry"></div>
+            <p>New videos go first. After sync is idle, rated YouTube videos go next, followed by unwatched videos, newest first. Failed attempts retry after 5 and 30 minutes. Stopped jobs reached the limit.</p>
+            <p>Each bar counts finished attempts, including retries. Tags based only on a title are separate from summaries. The estimate uses average processing time and excludes pauses and additional retries.</p>
+          </details>
+        </div>
         <button id="summaryBackfillBtn" type="button">Backfill summaries</button>
         <p id="summaryBackfillStatus" role="status"></p>
       </section>
@@ -825,6 +973,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     <div id="feedModes" role="group" aria-label="Feed order">
       <button data-feed="latest" aria-pressed="true">Latest</button>
       <button data-feed="for_you" aria-pressed="false">For You</button>
+      <button id="repliesButton">Replies</button>
     </div>
     <div id="channelHeader" class="hidden">
       <span>Showing <strong id="channelHeaderName"></strong></span>
@@ -863,6 +1012,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <span id="speedBadge"></span>
       <video id="playerVideo" autoplay playsinline controlslist="nofullscreen"></video>
       <iframe id="playerFrame" class="hidden" title="YouTube video player" referrerpolicy="strict-origin-when-cross-origin" allow="autoplay; encrypted-media; picture-in-picture"></iframe>
+      <button type="button" id="youtubeToggle" aria-label="Play or pause video"></button>
       <p id="playerDouyinStatus" role="status"></p>
       <div id="playerFallback">
         <p id="playerFallbackMsg" role="status">Playback isn't available right now — this can happen either because the video was synced before we started saving playable links, or because Douyin's saved link expired (its signed CDN URL is only valid for about a day).</p>
@@ -881,6 +1031,14 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 13.5 13.5 20a2 2 0 0 1-2.8 0L3 12.3V4h8.3l8.7 6.7a2 2 0 0 1 0 2.8Z"/><circle cx="7.5" cy="8" r="1"/></svg><span class="rail-badge" id="playerRailBadge"></span>
         </button>
       </div>
+      <button id="commentsButton" type="button" aria-label="Comments" aria-describedby="commentFetchStatus" title="Comments" aria-haspopup="dialog" aria-controls="discussion">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M7 18.5 3 21l1.2-5A8.2 8.2 0 0 1 3 11.5C3 6.8 7 3 12 3s9 3.8 9 8.5S17 20 12 20a9.5 9.5 0 0 1-5-1.5Z"/>
+          <path d="M8 10h8m-8 4h5"/>
+        </svg>
+        <span id="commentBadge" aria-hidden="true"></span>
+      </button>
+      <span id="commentFetchStatus" hidden></span>
       <div id="playerAiControls" hidden>
         <button id="playerAiToggle" type="button" aria-label="AI info" title="AI info" aria-expanded="false" aria-controls="playerAiPanel">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3c0 4-3 7-7 7 4 0 7 3 7 7 0-4 3-7 7-7-4 0-7-3-7-7Zm9 11c0 2-1 3-3 3 2 0 3 1 3 3 0-2 1-3 3-3-2 0-3-1-3-3Z"/></svg>
@@ -923,6 +1081,9 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
       <span id="playerScoreDescription" role="status"></span>
     </div>
     <div class="ai-tags" id="playerRatingTags"></div>
+    <label>My tags
+      <input id="playerPersonalTags" placeholder="Separate keywords with commas" autocomplete="off">
+    </label>
     <p class="rating-key-help">1–5: score · Enter: save &amp; next</p>
     <p id="playerRatingStatus" role="status"></p>
     <div id="playerSheetActions">
@@ -933,6 +1094,31 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 </div>
 
 <div id="creatorRemovalNotice" role="status"></div>
+<dialog id="discussion" aria-labelledby="discussionTitle">
+  <div class="discussion-bar">
+    <h2 id="discussionTitle"></h2>
+    <button id="discussionClose" aria-label="Close discussion">Close</button>
+  </div>
+  <a id="discussionLink" target="_blank" rel="noopener noreferrer"></a>
+  <div id="commentUnlock" hidden>
+    <label id="commentKeyLabel">Posting key
+      <input type="password" id="commentKey" autocomplete="off" placeholder="From runtime-db/comment-key">
+    </label>
+    <details id="keyHelp">
+      <summary>Where do I get the posting key?</summary>
+      <p>Only posting and the reply inbox require this private MyFollows key. On the host, run this in the project directory and paste the result above.</p>
+      <code>docker compose exec web cat /var/lib/myfollows/comment-key</code>
+    </details>
+  </div>
+  <div id="composer">
+    <textarea id="commentDraft" rows="3" maxlength="500" placeholder="Write a public comment…" aria-label="Public comment"></textarea>
+    <button id="commentSend"></button>
+  </div>
+  <button id="inboxRefresh">Check replies</button>
+  <button id="inboxSeen">Mark displayed replies as read</button>
+  <p id="discussionStatus" role="status"></p>
+  <div id="discussionItems"></div>
+</dialog>
 <dialog id="playerUnfollowDialog" aria-labelledby="playerUnfollowTitle" aria-describedby="playerUnfollowDetails">
   <h2 id="playerUnfollowTitle"></h2>
   <p id="playerUnfollowDetails"></p>
@@ -1012,6 +1198,7 @@ function syncSettingsPage() {
   if (feedMenu.open) feedMenu.close();
   document.body.classList.toggle('settings-open', open);
   headerControls.classList.toggle('open', open);
+  if (open) queueMicrotask(pollSummaries);
 }
 function openSettings() {
   feedMenu.close();
@@ -1038,6 +1225,7 @@ feedMenu.addEventListener('click', event => {
   if (event.clientX > bounds.right) feedMenu.close();
 });
 document.getElementById('menuSettings').addEventListener('click', openSettings);
+document.getElementById('desktopSettings').addEventListener('click', openSettings);
 
 function closeFeedSearch() {
   clearTimeout(searchTimer);
@@ -1106,6 +1294,14 @@ function showPlayerAiPanel(open) {
 playerAiToggle.addEventListener('click', () => showPlayerAiPanel(playerAiPanel.hidden));
 playerOverlay.addEventListener('click', event => {
   if (!playerAiControls.contains(event.target)) showPlayerAiPanel(false);
+});
+const personalTags = document.getElementById('playerPersonalTags');
+personalTags.addEventListener('keydown', e => {
+  if (e.key === 'Enter' && !e.isComposing) {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!e.repeat) submitPlayerRating();
+  }
 });
 const playerRatingTags = document.getElementById('playerRatingTags');
 const playerStarToggle = document.getElementById('playerStarToggle');
@@ -1207,7 +1403,7 @@ function fmtDateWithAge(iso) {
 function escapeHtml(s) {
   const d = document.createElement('div');
   d.textContent = s || '';
-  return d.innerHTML;
+  return d.innerHTML.replaceAll('"', '&quot;');
 }
 
 const themeColor = document.querySelector('meta[name="theme-color"]');
@@ -1234,15 +1430,36 @@ async function loadPlayerSummary(videoId, generation) {
     const summary = result.summary || {
       pending: 'Queued for summarization.',
       backfill: 'Queued for summarization when sync is idle.',
-      failed: 'Summarization failed. MyFollows will retry later.',
+      classified: 'Tags from the title only. No full summary is available.',
+      failed: 'Summarization failed.',
       unavailable: 'No video frames were available to summarize.',
     }[result.status];
     if (!summary) return;
-    document.getElementById('playerSummaryText').textContent = summary;
+    document.getElementById('playerSummaryText').textContent = summary + (result.will_retry ?
+      (result.retry_at > Date.now()/1000 ? ' Retry after ' + new Date(result.retry_at*1000).toLocaleString() : ' Queued for idle retry.') : '');
+    if (['failed', 'unavailable', 'classified'].includes(result.status)) {
+      const retry = document.createElement('button');
+      retry.textContent = 'Retry AI summary';
+      retry.onclick = async () => {
+        retry.disabled = true;
+        try {
+          const res = await fetch(`/api/videos/${encodeURIComponent(videoId)}/summary/retry`, {method: 'POST'});
+          if (!res.ok) throw Error();
+          if (generation === playbackGeneration) {
+            document.getElementById('playerSummaryText').textContent = 'Queued. Reopen this video later to see the result.';
+            retry.remove();
+          }
+        } catch {
+          retry.textContent = 'Could not queue. Try again';
+          retry.disabled = false;
+        }
+      };
+      playerSummaryTags.appendChild(retry);
+    }
     const source = document.getElementById('playerSummarySource');
     source.hidden = !(result.summary && result.source);
     source.textContent = source.hidden ? '' : `Based on ${result.source}`;
-    if (result.summary && result.status === 'ready' && result.tags?.length) {
+    if (['ready','classified'].includes(result.status) && result.tags?.length) {
       playerRatingTags.append('AI tags');
       for (const tag of result.tags) {
         const button = document.createElement('button');
@@ -1295,6 +1512,7 @@ function openPlayer(v) {
   currentPlatform = v.platform;
   document.getElementById('playerCard').classList.toggle('youtube', v.platform === 'youtube');
   currentVideo = v;
+  personalTags.value = (v.labels || []).join(', ');
   loadPlayerSummary(v.id, playbackGeneration);
   playerRefreshBtn.disabled = false;
   playerSkipBtn.disabled = false;
@@ -1316,6 +1534,7 @@ function openPlayer(v) {
     playerVideo.classList.add('hidden');
     playerFallback.classList.remove('show');
     playerFrame.classList.remove('hidden');
+    playerFrame.classList.remove('playable');
     playerFrame.src = `https://www.youtube.com/embed/${v.id}?autoplay=1&playsinline=1&fs=0&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
     armYtFallbackTimer();
   } else {
@@ -1328,8 +1547,9 @@ function openPlayer(v) {
     playerVideo.playbackRate = DEFAULT_PLAYBACK_RATE;
   }
 
+  preloadComments(v.id);
   renderPlayerMark(v);
-  requestAnimationFrame(positionPlayerChrome);
+  positionPlayerChrome();
 }
 
 
@@ -1347,6 +1567,8 @@ function positionPlayerChrome() {
   style.setProperty('--ai-panel-height', `${Math.max(64, (bounds.height || host.height) - 104)}px`);
   style.setProperty('--media-right', `${Math.max(12, right + 12)}px`);
   if (currentPlatform === 'youtube' && bounds.height) {
+    style.setProperty('--toggle-width', Math.max(0, Math.min(bounds.width * .65, bounds.width - 136)) + 'px');
+    style.setProperty('--toggle-height', Math.max(0, Math.min(bounds.height * .6, bounds.height - 112)) + 'px');
     const controlsSpace = Math.min(110, bounds.height / 2);
     const buttonSize = Math.min(46, (bounds.height - controlsSpace - 12) / 3);
     const railHeight = 3 * buttonSize + 8;
@@ -1356,10 +1578,15 @@ function positionPlayerChrome() {
     style.setProperty('--youtube-rail-button-size', `${buttonSize}px`);
     style.setProperty('--youtube-rail-top', `${bounds.top - host.top + railTop}px`);
   }
-  const railHeight = document.getElementById('playerRail').getBoundingClientRect().height;
-  const railCenter = Math.max(64 + railHeight / 2, Math.min(host.height * .54, bounds.bottom - host.top - railHeight / 2 - 12));
+  const rail = document.getElementById('playerRail');
+  const railHeight = rail.getBoundingClientRect().height;
+  const railCenter = Math.max(railHeight / 2, Math.min(host.height * .54, bounds.bottom - host.top - railHeight / 2 - 100));
   style.setProperty('--rail-center', `${railCenter}px`);
   const captionStyle = document.getElementById('playerCard').style;
+  // On short frames the minimum touch size can push the rail into the bottom row.
+  const railBounds = rail.getBoundingClientRect();
+  const clearance = railBounds.bottom > bounds.bottom - 100 ? bounds.right - railBounds.left : 0;
+  style.setProperty('--comment-clearance', Math.max(0, clearance) + 'px');
   captionStyle.setProperty('--video-left', `${bounds.width ? left : 0}px`);
   captionStyle.setProperty('--video-width', `${bounds.width || host.width}px`);
 }
@@ -1372,14 +1599,21 @@ window.addEventListener('resize', positionPlayerChrome);
 const SCORE_DESCRIPTIONS = ['Bad', 'Not interested', 'Fine', 'Great', 'Excellent'];
 
 let playerSaveQueue = Promise.resolve();
-function queuePlayerSave(v) {
+function queuePlayerSave(v, labels) {
   const id = v.id, score = v.interest_score ?? null;
-  const saving = playerSaveQueue.catch(() => {}).then(() => setScore(v, score));
+  const saving = playerSaveQueue.catch(() => {}).then(() => setScore(v, score, labels));
   playerSaveQueue = saving;
   saving.catch(() => {
     if (currentVideo?.id === id) playerRatingStatus.textContent = 'Could not save. Press Enter to retry.';
   });
   return saving;
+}
+
+function addPersonalFilter(tag) {
+  const option = new Option('My tags: ' + tag, tag);
+  option.dataset.personal = '';
+  labelFilter.add(option);
+  return option;
 }
 
 function filterByAiLabel(label) {
@@ -1404,13 +1638,22 @@ async function submitPlayerRating() {
   submittingRating = true; playerSubmitBtn.disabled = true;
   playerRatingStatus.textContent = 'Saving…';
   try {
-    await queuePlayerSave(video);
+    const tags = [...new Set(personalTags.value.split(/[,，]/).map(t => t.trim()).filter(Boolean))];
+    const changed = JSON.stringify(tags) !== JSON.stringify(video.labels || []);
+    personalTags.readOnly = true;
+    await queuePlayerSave(video, changed ? tags : undefined);
+    if (changed) {
+      video.labels = tags;
+      const known = new Set(Array.from(labelFilter.options, option => option.value));
+      for (const tag of tags) if (!known.has(tag)) addPersonalFilter(tag);
+    }
     if (generation !== playbackGeneration) return;
     closeSheet();
     await goToVideo(1);
   } catch {
     if (generation === playbackGeneration) playerRatingStatus.textContent = 'Could not save. Press Enter to retry.';
   } finally {
+    personalTags.readOnly = false;
     submittingRating = false; playerSubmitBtn.disabled = false;
   }
 }
@@ -1635,7 +1878,12 @@ window.addEventListener('message', (event) => {
     ytPlaying = false;
     repeatCompletedPlayback();
   }
-  if (state === 1 || state === 2) ytPlaying = state === 1;
+  if (state === 1 || state === 2) {
+    ytPlaying = state === 1;
+    playerFrame.classList.add('playable');
+  } else if (state === 0 || data.event === 'onAutoplayBlocked' || data.event === 'onError') {
+    playerFrame.classList.remove('playable');
+  }
   if (state === 1) {
     playerFrame.classList.remove('hidden');
     playerFallback.classList.remove('show');
@@ -1648,6 +1896,7 @@ playerRefreshBtn.addEventListener('click', () => {
   playbackCycleStarted = false;
   playerFallback.classList.remove('show');
   playerFrame.classList.remove('hidden');
+  playerFrame.classList.remove('playable');
   playerFrame.src = `https://www.youtube.com/embed/${currentVideo.id}?autoplay=1&playsinline=1&fs=0&controls=1&enablejsapi=1&origin=${encodeURIComponent(location.origin)}`;
   armYtFallbackTimer();
 });
@@ -1688,6 +1937,8 @@ playerSkipBtn.addEventListener('click', async () => {
 });
 
 function closePlayer() {
+  commentRequest?.controller.abort();
+  commentRequest = null;
   playbackGeneration++;
   douyinRefresh?.abort();
   douyinRefresh = null;
@@ -1843,6 +2094,17 @@ playerFrame.addEventListener('load', () => {
   if (currentPlatform === 'youtube') ytCommand('setPlaybackRate', [DEFAULT_PLAYBACK_RATE]);
 });
 
+// An embedded player receives its own pointer events. Only claim the center
+// after playback starts so the initial YouTube play prompt remains usable.
+document.getElementById('youtubeToggle').addEventListener('click', togglePause);
+playerVideo.addEventListener('click', event => {
+  if (currentPlatform !== 'douyin' || event.defaultPrevented || event.button !== 0) return;
+  // Browsers retarget native control clicks to the video element.
+  if (playerVideo.controls && event.clientY >= playerVideo.getBoundingClientRect().bottom - 48) return;
+  event.preventDefault();
+  togglePause();
+}, {capture: true});
+
 // Native video controls handle Space internally before it reaches the
 // document's bubble listener. Intercept it here to avoid toggling twice.
 playerVideo.addEventListener('keydown', e => {
@@ -1916,9 +2178,9 @@ function scoreFirstVideo(score) {
 }
 
 document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
-  if (e.target?.closest?.('#playerUnfollowDialog, #feedMenu')) return;
+  if (e.target?.closest?.('#discussion, #playerUnfollowDialog, #feedMenu')) return;
   if ((e.key === ' ' || e.code === 'Space') &&
-      e.target?.closest?.('#feedModes button, #feedHeader button, #creatorPagination button, #playerHome, #playerFallback button, #playerAiToggle')) return;
+      e.target?.closest?.('#commentsButton, #feedModes button, #feedHeader button, #creatorPagination button, #playerHome, #playerFallback button, #playerAiToggle')) return;
   if ((e.key === ' ' || e.code === 'Space') &&
       (e.ctrlKey || e.altKey || e.metaKey || e.shiftKey)) return;
   if (e.key === 'Escape') {
@@ -2000,7 +2262,7 @@ function card(v) {
   el.dataset.id = v.id;
   el.innerHTML = `
     <button class="thumb-btn">
-      <img src="${v.thumbnail_url}" loading="lazy" alt="">
+      <img loading="lazy" alt="">
       <span class="play-hint">${PLAY_ICON}</span>
     </button>
     <div class="meta">
@@ -2015,16 +2277,17 @@ function card(v) {
       </div>
     </div>
   `;
+  if (v.thumbnail_url) el.querySelector('.thumb-btn img').src = v.thumbnail_url;
   el.querySelector('.thumb-btn').addEventListener('click', () => openPlayer(v));
   el.querySelector('.user').addEventListener('click', () => selectCreator(v.user));
   return el;
 }
 
-async function setScore(video, score) {
+async function setScore(video, score, labels) {
   const response = await fetch(`/api/videos/${encodeURIComponent(video.id)}/score`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ score, exposure: video.exposure }),
+    body: JSON.stringify({ score, labels, exposure: video.exposure }),
   });
   if (!response.ok) throw new Error('Could not save score');
   if (feedMode === 'for_you' && !playerOverlay.classList.contains('show')) loadVideos();
@@ -2342,9 +2605,227 @@ async function loadCreators() {
 let currentVideos = [];
 
 // Fetch only the current batch, with a cursor stable across watched removals.
+const discussion = document.getElementById('discussion');
+const discussionItems = document.getElementById('discussionItems');
+const discussionStatus = document.getElementById('discussionStatus');
+const discussionLink = document.getElementById('discussionLink');
+const discussionTitle = document.getElementById('discussionTitle');
+const commentDraft = document.getElementById('commentDraft');
+const commentSend = document.getElementById('commentSend');
+const commentKey = document.getElementById('commentKey');
+const inboxSeen = document.getElementById('inboxSeen');
+const inboxRefresh = document.getElementById('inboxRefresh');
+const repliesButton = document.getElementById('repliesButton');
+let discussionVideo = null, discussionGeneration = 0, posting = false, displayedReplies = [];
+let inboxKey = '';
+let inboxUnlocked = false;
+const commentUnlock = document.getElementById('commentUnlock');
+
+function commentHeaders(key) {
+  const headers = {'Content-Type':'application/json', 'X-MyFollows-Comments':'1'};
+  if (key) headers['X-Comment-Key'] = key;
+  return headers;
+}
+
+function requireCommentKey() {
+  inboxKey = '';
+  inboxUnlocked = false;
+  commentUnlock.hidden = false;
+  discussionStatus.textContent = 'Enter the posting key to unlock this device.';
+  commentKey.focus();
+}
+
+function rememberCommentAccess(key) {
+  inboxUnlocked = true;
+  inboxKey = key;
+  commentKey.value = '';
+  commentUnlock.hidden = true;
+}
+const drafts = new Map();
+
+function originalLink(platform, id, parent) {
+  if (platform === 'youtube') return 'https://www.youtube.com/watch?v=' + encodeURIComponent(id) +
+    (parent ? '&lc=' + encodeURIComponent(parent) : '');
+  return 'https://www.douyin.com/video/' + encodeURIComponent(id);
+}
+
+function renderComment(item, reply = false) {
+  const article = document.createElement('article');
+  const author = document.createElement('strong');
+  author.textContent = item.author || 'Viewer';
+  const body = document.createElement('p');
+  body.textContent = reply ? item.body : item.text;
+  article.append(author, body);
+  if (reply) {
+    const link = document.createElement('a');
+    link.href = originalLink(item.platform, item.video_id, item.parent);
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    link.textContent = (item.title || 'Original video') + ' · Your comment “' + item.original + '”';
+    article.appendChild(link);
+    if (!item.seen) author.prepend('New · ');
+  }
+  return article;
+}
+
+async function refreshInbox(seen = null, background = false) {
+  const key = inboxKey || (background ? '' : commentKey.value.trim());
+  const generation = discussionGeneration;
+  try {
+    const response = await fetch('/api/replies', {
+      method: seen ? 'POST' : 'GET',
+      headers: commentHeaders(key),
+      body: seen ? JSON.stringify({seen}) : undefined
+    });
+    if (response.status === 403) {
+      if (!background && generation === discussionGeneration) requireCommentKey();
+      else inboxUnlocked = false;
+      return;
+    }
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    if (!background && generation === discussionGeneration) rememberCommentAccess(key);
+    const unread = data.items.filter(item => !item.seen);
+    repliesButton.textContent = unread.length ? 'Replies (' + unread.length + ')' : 'Replies';
+    if (generation !== discussionGeneration || discussionVideo || !discussion.open) return;
+    displayedReplies = unread.map(item => item.number);
+    inboxSeen.hidden = !displayedReplies.length;
+    discussionStatus.textContent = data.tracked + ' tracked comments · ' + unread.length + ' new replies' +
+      (data.errors ? ' · ' + data.errors + ' threads awaiting verification' : '');
+    discussionItems.replaceChildren(...data.items.map(item => renderComment(item, true)));
+  } catch {
+    if (!background && generation === discussionGeneration) discussionStatus.textContent = 'Check the posting key and connection.';
+  }
+}
+
+// One request per open video. The dialog shares the pending or completed result.
+const commentsButton = document.getElementById('commentsButton');
+function showCommentStatus(state, count) {
+  const loading = state === 'loading';
+  const error = state === 'error';
+  const label = loading ? 'Loading comments…' : error ? 'Comments unavailable. Tap to retry.' :
+    count === 1 ? '1 comment loaded' : count + ' comments loaded';
+  commentsButton.dataset.state = state;
+  commentsButton.title = label;
+  commentsButton.setAttribute('aria-busy', String(loading));
+  document.getElementById('commentFetchStatus').textContent = label;
+  document.getElementById('commentBadge').textContent = loading ? '' : error ? '!' : String(count);
+}
+
+let commentRequest = null;
+function preloadComments(id) {
+  commentRequest?.controller.abort();
+  showCommentStatus('loading');
+  const controller = new AbortController();
+  const result = fetch('/api/videos/' + encodeURIComponent(id) + '/comments', {
+    signal: controller.signal, priority: 'low', cache: 'no-store', headers: {'X-MyFollows-Comments':'1'}
+  }).then(async response => {
+    if (!response.ok) return null;
+    const data = await response.json();
+    if (commentRequest?.controller === controller) commentRequest.requiresKey = !!data.requires_key;
+    return Array.isArray(data.comments) ? data.comments : null;
+  }).catch(() => null);
+  result.then(items => {
+    if (commentRequest?.controller !== controller) return;
+    showCommentStatus(items ? 'ready' : 'error', items?.length);
+  });
+  commentRequest = {id, controller, result};
+  return commentRequest;
+}
+
+async function openDiscussion(video) {
+  if (discussion.open) return;
+  const generation = ++discussionGeneration;
+  discussionVideo = video;
+  discussionItems.replaceChildren();
+  discussionTitle.textContent = video ? 'Comments' : 'Replies';
+  discussionLink.hidden = !video;
+  document.getElementById('composer').hidden = !video;
+  inboxRefresh.hidden = !!video;
+  inboxSeen.hidden = true;
+  commentKey.value = '';
+  commentUnlock.hidden = true;
+  discussionStatus.textContent = 'Loading…';
+  discussion.classList.toggle('video-discussion', !!video);
+  discussion.showModal();
+  discussion.scrollTop = 0;
+  if (!video) return refreshInbox();
+  discussionLink.href = originalLink(video.platform, video.id);
+  discussionLink.textContent = video.title || 'Open original video';
+  commentDraft.value = drafts.get(video.id) || '';
+  commentSend.textContent = 'Post publicly on ' + (video.platform === 'youtube' ? 'YouTube' : 'Douyin');
+  commentSend.disabled = true;
+  const request = commentRequest?.id === video.id && commentsButton.dataset.state !== 'error'
+    ? commentRequest : preloadComments(video.id);
+  const items = await request.result;
+  if (generation !== discussionGeneration || request !== commentRequest) return;
+  if (!items) {
+    commentRequest = null;
+    discussionStatus.textContent = 'Comments unavailable. Reopen to retry or open the original video above.';
+    return;
+  }
+  commentUnlock.hidden = !request.requiresKey || !!inboxKey;
+  discussionItems.replaceChildren(...items.map(item => renderComment(item)));
+  discussionStatus.textContent = items.length ? 'Comments from the original video' : 'No comments visible.';
+  commentSend.disabled = false;
+}
+
+commentSend.onclick = async () => {
+  if (posting || !discussionVideo) return;
+  const text = commentDraft.value.trim(), key = inboxKey || commentKey.value.trim();
+  if (!text) { discussionStatus.textContent = 'Enter a comment.'; return; }
+  if (!commentUnlock.hidden && !key) return requireCommentKey();
+  const video = discussionVideo;
+  if (!confirm(commentSend.textContent + ' using the signed-in account?\n\n' + text)) return;
+  posting = true;
+  commentSend.disabled = commentDraft.disabled = true;
+  discussionStatus.textContent = 'Posting…';
+  try {
+    const response = await fetch('/api/videos/' + encodeURIComponent(video.id) + '/comments', {
+      method:'POST', headers:commentHeaders(key), body:JSON.stringify({text})
+    });
+    const result = await response.json();
+    if (response.status === 403) {
+      requireCommentKey();
+      commentSend.disabled = false;
+      return;
+    }
+    if (!response.ok || !result.posted) throw Error();
+    rememberCommentAccess(key);
+    commentDraft.value = '';
+    if (commentRequest?.id === video.id) {
+      const items = await commentRequest.result;
+      if (items) showCommentStatus('ready', items.unshift(result.posted));
+    }
+    discussionItems.prepend(renderComment(result.posted));
+    discussionStatus.textContent = 'Posted. New responses will appear in Replies.';
+    commentSend.disabled = false;
+  } catch {
+    discussionStatus.textContent = 'Posting unconfirmed. Check the original video before sending again.';
+  } finally {
+    posting = commentDraft.disabled = false;
+  }
+};
+discussion.addEventListener('cancel', event => { if (posting) event.preventDefault(); });
+discussion.addEventListener('close', () => {
+  ++discussionGeneration;
+  if (discussionVideo) {
+    if (commentDraft.value) drafts.set(discussionVideo.id, commentDraft.value);
+    else drafts.delete(discussionVideo.id);
+  }
+  commentKey.value = '';
+  discussionVideo = null;
+});
+document.getElementById('discussionClose').onclick = () => { if (!posting) discussion.close(); };
+commentsButton.onclick = () => openDiscussion(currentVideo);
+repliesButton.onclick = () => openDiscussion(null);
+inboxRefresh.onclick = () => refreshInbox();
+inboxSeen.onclick = () => refreshInbox(displayedReplies);
+setInterval(() => { if (inboxUnlocked && !document.hidden) refreshInbox(null, true); }, 60000);
+
 const FEED_BATCH_SIZE = 50;
 let feedMode = 'latest';
-const modeButtons = document.querySelectorAll('#feedModes button');
+const modeButtons = document.querySelectorAll('#feedModes [data-feed]');
 modeButtons.forEach(button => button.addEventListener('click', () => {
   feedMode = button.dataset.feed;
   modeButtons.forEach(b => b.setAttribute('aria-pressed', String(b === button)));
@@ -2408,6 +2889,7 @@ function makeFeedParams() {
   if (platformFilter.value) params.set('platform', platformFilter.value);
   const aiLabel = labelFilter.selectedOptions[0]?.dataset.aiLabel;
   if (aiLabel) params.set('ai_label', aiLabel);
+  else if (labelFilter.value) params.set('label', labelFilter.value);
   if (starredOnly.checked) params.set('starred', 'true');
   if (watchLaterOnly.checked) params.set('watch_later', 'true');
   if (summaryOnly.checked) params.set('has_summary', 'true');
@@ -2433,6 +2915,14 @@ async function loadMoreVideos() {
       const data = await res.json();
       if (generation !== feedGeneration) return false;
       if (!Array.isArray(data.videos)) throw new Error('Invalid video response');
+      if (data.label_categories) {
+        const selected = labelFilter.selectedOptions[0];
+        labelFilter.querySelectorAll('[data-personal]').forEach(option => option.remove());
+        for (const tag of data.label_categories) {
+          const option = addPersonalFilter(tag);
+          if (selected?.hasAttribute('data-personal') && selected.value === tag) option.selected = true;
+        }
+      }
       const more = !!data.has_more;
       if (more && (!data.next_cursor || data.next_cursor === feedCursor)) throw new Error('Invalid video cursor');
       const seen = new Set(currentVideos.map(v => v.id));
@@ -2724,6 +3214,114 @@ syncBtn.addEventListener('click', runSync);
 backfillBtn.addEventListener('click', runBackfill);
 const summaryBackfillBtn = document.getElementById('summaryBackfillBtn');
 const summaryBackfillStatus = document.getElementById('summaryBackfillStatus');
+const chart = document.getElementById('summaryChart');
+let selectedHour = null;
+let summaryTimer;
+let readingSummary = false;
+function summaryText(id, text) { document.getElementById(id).textContent = text; }
+function hourLabel(time) {
+  return new Date(time * 1000).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'});
+}
+const idleOnly = document.getElementById('idleOnly');
+let recentHours = [];
+idleOnly.addEventListener('change', () => { if (recentHours.length) drawAttempts(recentHours); });
+function drawAttempts(records) {
+  const hours = idleOnly.checked ? records.map(h => ({...h, ...h.idle})) : records;
+  const total = h => h.ready + h.classified + h.unsuccessful;
+  const max = Math.max(1, ...hours.map(total));
+  const current = hours.find(h => h.start === selectedHour) || hours.at(-1);
+  function highlight(hour) {
+    for (const button of chart.children) button.setAttribute('aria-pressed', String(button.dataset.time === String(hour.start)));
+    summaryText('summaryHour', [hourLabel(hour.start), 'Total ' + total(hour), 'Idle ' + hour.backfill,
+      'Summarized ' + hour.ready, 'Tags only ' + hour.classified, 'Unsuccessful ' + hour.unsuccessful].join(' · '));
+  }
+  hours.forEach((h, i) => {
+    const button = chart.children[i] || chart.appendChild(document.createElement('button'));
+    button.title = hourLabel(h.start) + ' · Total ' + total(h) + ' · Idle ' + h.backfill;
+    button.type = 'button';
+    button.dataset.time = h.start;
+    button.setAttribute('aria-label', hourLabel(h.start) + ', ' + total(h) + ' attempts, ' + h.backfill + ' idle');
+    button.onclick = () => {
+      selectedHour = h === hours.at(-1) ? null : h.start;
+      highlight(h);
+    };
+    button.replaceChildren(...[h.ready, h.classified, h.unsuccessful].map(count => {
+      const part = document.createElement('i');
+      part.style.height = count * 100 / max + '%';
+      if (!count) part.style.minHeight = '0';
+      return part;
+    }));
+  });
+  highlight(current);
+}
+function renderSummaries(data) {
+  const active = data.active;
+  summaryText('summaryState', data.state);
+  summaryText('summaryActivity', active ?
+    [active.backfill ? 'Idle backfill' : 'New or requested', active.platform === 'youtube' ? 'YouTube' : 'Douyin', 'Attempt ' + active.attempt, active.elapsed + 's', active.title].join(' · ') :
+    'Updated ' + new Date().toLocaleTimeString());
+  const coverage = document.getElementById('summaryCoverage');
+  const sources = document.getElementById('summarySources');
+  coverage.replaceChildren();
+  sources.replaceChildren();
+  let stopped = 0, classified = 0;
+  for (const [id, name] of [['youtube','YouTube'],['douyin','Douyin']]) {
+    const stats = data.platforms[id];
+    if (!stats) continue;
+    stopped += stats.exhausted;
+    classified += stats.classified;
+    const progress = document.createElement('progress');
+    progress.max = stats.total;
+    progress.value = stats.ready;
+    progress.setAttribute('aria-label', name + ' summary coverage');
+    coverage.append(name + ' · ' + stats.ready + ' / ' + stats.total + ' summarized · ' +
+      (100 * stats.ready / stats.total).toFixed(1) + '%', progress);
+    const row = document.createElement('p');
+    row.textContent = name + ' · ' + stats.queued + ' queued (' + stats.rated_left +
+      ' rated left including retries) · ' + stats.delayed + ' waiting · ' + stats.exhausted +
+      ' stopped. ' + Object.entries(stats.sources).map(([key,n]) => key + ' ' + n).join(' · ');
+    sources.append(row);
+  }
+  summaryText('jobsQueued', data.queued);
+  summaryText('jobsDelayed', data.delayed);
+  summaryText('jobsStopped', stopped);
+  recentHours = data.hours;
+  drawAttempts(recentHours);
+  const sum = key => data.hours.reduce((n,h) => n+h[key],0);
+  summaryText('summaryMetrics', data.attempts ?
+    'All attempts ' + data.attempts + ' · ' + sum('backfill') + ' during idle time · ' +
+    Math.round(sum('ready') * 100 / data.attempts) + '% summarized · ' + data.mean_seconds.toFixed(1) + 's avg' :
+    'No completed attempts logged in this window.');
+  const seconds = data.estimate_seconds;
+  summaryText('summaryEstimate', seconds && data.enabled ? 'Estimated processing time for one pass · ' +
+    (seconds >= 3600 ? (seconds / 3600).toFixed(1) + ' h' : Math.ceil(seconds / 60) + ' min') : '');
+  const last = data.last;
+  summaryText('summaryLast', (last ? ['Last attempt', new Date(last.time*1000).toLocaleString(), last.platform === 'youtube' ? 'YouTube' : 'Douyin',
+    last.status, last.source, last.error].filter(Boolean).join(' · ') : '') + (data.incomplete ? ' · Log coverage incomplete' : ''));
+  summaryText('summaryRetry', data.next_retry ? 'Next retry eligible ' + new Date(data.next_retry*1000).toLocaleString() : '');
+  summaryBackfillBtn.disabled = !data.enabled || !(stopped + classified);
+  summaryBackfillBtn.title = 'Restart stopped and title-only jobs. Existing summaries are preserved.';
+}
+async function pollSummaries() {
+  clearTimeout(summaryTimer);
+  if (readingSummary || !isSettingsRoute() || document.hidden) return;
+  readingSummary = true;
+  try {
+    const res = await fetch('/api/summaries/status', {cache:'no-store', signal:AbortSignal.timeout(8000)});
+    if (!res.ok) throw Error();
+    const data = await res.json();
+    if (!Array.isArray(data.hours) || !data.hours.length) throw Error();
+    renderSummaries(data);
+  } catch {
+    summaryText('summaryState','Worker status unavailable · retrying');
+  } finally {
+    readingSummary = false;
+    if (isSettingsRoute() && !document.hidden) summaryTimer = setTimeout(pollSummaries, 5000);
+  }
+}
+document.addEventListener('visibilitychange', pollSummaries);
+pollSummaries();
+
 summaryBackfillBtn.addEventListener('click', async () => {
   summaryBackfillBtn.disabled = true;
   summaryBackfillStatus.textContent = 'Queuing summaries…';
@@ -2741,6 +3339,7 @@ summaryBackfillBtn.addEventListener('click', async () => {
     summaryBackfillStatus.textContent = 'Could not reach MyFollows to queue summaries.';
   } finally {
     summaryBackfillBtn.disabled = false;
+    pollSummaries();
   }
 });
 reloginBtn.addEventListener('click', runRelogin);

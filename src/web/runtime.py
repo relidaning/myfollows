@@ -69,7 +69,7 @@ LOG_DIR = APP_ROOT / text_setting('log_dir', 'logs')
 
 class DailyHandler(logging.Handler):
     def emit(self, record):
-        if not record.getMessage().startswith(('sync_operation ', 'sync_job_error ', 'summary_operation ', 'Application started')):
+        if not record.getMessage().startswith(('sync_operation ', 'sync_job_error ', 'summary_operation ', 'summary_worker_error ', 'Application started')):
             return
         try:
             now = dt.datetime.now(dt.timezone.utc)

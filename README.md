@@ -207,32 +207,89 @@ With the service worker installed, launching while disconnected shows a
 reconnect screen. Feed data, account actions, and playback require access
 to the server.
 
+## Comments and replies
+
+Comments load in the background when you open a video. Tap the speech bubble
+at the bottom right, opposite **AI info**, to read them while the video keeps
+playing. The spinner means loading, the number counts loaded comments
+(including zero), and **!** means the request failed. Tap to retry.
+The media service reads the original
+YouTube or Douyin page using its existing browser session. It shows the
+first visible batch. Use the video title to open the original if the
+platform requires login, verification or additional scrolling.
+
+On the server itself, use `http://localhost:8082/` or `http://127.0.0.1:8082/`.
+The server supplies the posting key internally for direct same-origin requests.
+The key stays out of the page. This trusts users and processes on the host.
+
+Other devices and reverse proxies still require the private posting key.
+On the Compose host, retrieve it with `docker compose exec web cat /var/lib/myfollows/comment-key`.
+Keep it private and use HTTPS for remote access. The page remembers a
+manually entered key in memory after successful use until reloaded.
+
+Check which account is signed in. Write up to 500 characters
+and select **Post publicly**. Confirm the destination and text before posting.
+This creates a top-level comment on the original video. If confirmation
+fails, check the original before trying again to avoid duplicates.
+
+**Replies** shows responses to confirmed comments posted through MyFollows.
+If prompted, enter the key and choose **Check replies**.
+The server checks one due thread per minute, revisiting each at most once
+every 15 minutes. The open page refreshes its unread badge every minute
+after unlock. The check button reads the saved inbox. No email or push
+notifications are sent. The database retains confirmed comment text and
+detected responses. The inbox displays up to 100 rows with unread items first.
+
+Detection depends on the currently signed-in account and the platform's
+visible comments. Moderated or deleted posts, older replies, changes to
+page controls and threads outside Douyin's first page can cause gaps.
+Background checks open the video page and may affect watch history.
+
 ## Local video summaries
 
-Click **Sync** to check for new videos immediately. Startup and scheduled
-syncs also queue newly saved videos automatically. New videos have priority.
-When the live feed sync is idle, the web worker also works through older or
-unsummarized videos one at a time, starting with the most recent historical
-entries. It waits 30 seconds after sync finishes before starting backfill.
-An attempt already running can finish when a sync begins. Unavailable and
-failed summaries are skipped on subsequent automatic passes.
+In **Settings → AI summaries**, check what the worker is doing, the current
+video and attempt, and counts for YouTube and Douyin. The page refreshes
+every five seconds while visible. Select **Idle only** to see historical
+processing and automatic retries. Select an hour to inspect its counts.
+The timeline covers the current partial hour and 23 previous hours, using
+UTC log buckets displayed in local time. Each finished attempt counts once.
+The all-attempt metrics include new videos even when filtering the chart.
+Missing log files or malformed entries can leave gaps.
 
-Use **Settings → AI summaries → Backfill summaries** to queue older videos
-and retry unavailable or failed summaries. The existing worker processes
-these after new videos and preserves saved summaries.
+One worker processes new and individually requested videos first. Idle means
+no feed sync is running and the configured delay (30 seconds by default)
+has elapsed since the last sync. Using the app does not prevent idle work.
+The worker finishes its current item if a sync starts. Idle work prioritizes
+rated YouTube videos, then unwatched videos, then the remaining library,
+newest first within each group. Fetching YouTube evidence uses the signed-in
+browser and can affect watch history.
 
-The worker samples up to four frames for videos under five minutes, six for
-videos from five minutes up to fifteen minutes, and eight for videos fifteen
-minutes or longer. It spreads the frames across the video and passes them to
-the local vision model in Ollama (`qwen3.5:4b`). The summary
-and AI tags describe visible content. Audio, captions, and post descriptions
-aren’t used for new summaries. If the browser can’t play the source video,
-the summary is marked unavailable. Existing summaries remain stored with
-their original source labels.
+Queued includes the current job. Waiting counts delayed retries. Unavailable
+or failed items retry after 5 minutes and then 30 minutes, up to three
+attempts per cycle. Previous attempts count. Older failures with no retry
+timestamp are eligible immediately. Stopped means all attempts were used
+without obtaining a summary or tags. The one-pass estimate multiplies the
+remaining jobs by average recorded duration plus the worker's one-second
+gap. It excludes sync pauses, waiting periods and future extra attempts.
+
+**Backfill summaries** starts another cycle for stopped and title-only jobs.
+**AI info → Retry AI summary** prioritizes a single failed, unavailable or
+title-only video. Both preserve existing full summaries.
+
+The worker samples up to four frames under five minutes, six under fifteen
+minutes, and eight for longer videos. The local Ollama model uses those
+frames first. When frames are missing on YouTube, the worker tries captions
+and then the description. On a final attempt without usable evidence it can
+classify the title. Title-only tags are searchable and appear separately
+from summaries. They do not pass the summary-only feed filter. For You
+weights tag matches from captions at 90%, descriptions at 60% and titles
+at 25% of the frame-based weight, on both the rated and candidate sides.
 
 Tap **AI info** in the bottom-left corner of the video to see the summary,
 its source, and any AI tags. Choose a tag to filter the feed. Feed search also
-includes AI labels. Saved manual labels are independent of model output.
+includes AI labels. In **Rate video**, enter comma-separated keywords in **My tags**
+and choose **Save & next**. Clear the field and save to remove your tags.
+Use **All tags** to filter by a personal tag. AI tags stay separate.
 The SQLite queue survives restarts.
 
 Configure `SUMMARY_ENABLED`, `SUMMARY_IDLE_SECONDS`, `SUMMARY_MODEL`,
@@ -379,14 +436,17 @@ project's `.mcp.json`.
 | `POST /api/sync/start?limit=100` | Start combined background sync; HTTP 202, or existing job if already running. |
 | `GET /api/sync/status` | Fast process-local combined job and per-platform status. |
 | `POST /api/sync?limit=30` | Same as `douyin_sync_feed` |
+| `GET /api/summaries/status` | Live worker state, library coverage, queue counts and 24 hourly buckets of attempts |
+| `POST /api/summaries/backfill` | Restart exhausted and title-only jobs in the background |
+| `POST /api/videos/{id}/summary/retry` | Request another attempt for one unsuccessful or title-only item |
 | `POST /api/backfill?limit=50` | Same as `douyin_backfill_play_urls` |
 | `GET /api/youtube/status` | Same as `youtube_login_status`/poll — `{logged_in, in_progress}` |
 | `POST /api/youtube/login/start` | Same as `youtube_login_start` — returns `{status: "window_opened"}` |
 | `POST /api/youtube/sync?limit=30` | Same as `youtube_sync_feed` |
 | `GET /api/videos?watched=false&user=&platform=&label=&starred=` | List videos (JSON), filterable by watched state, creator, `platform` (`douyin`/`youtube`), `label` (one of `label_categories` in the response), and `starred=true`. Each video includes `interest_score` (1-5 or null), `labels` (array), and `starred` (bool) |
 | `POST /api/videos/{id}/watched` | Body `{"watched": true\|false}` |
-| `POST /api/videos/{id}/score` | Body `{"score": 1-5\|null}` — subjective, always user-set, never inferred |
-| `POST /api/videos/{id}/labels` | Disabled. Tags are generated automatically. |
+| `POST /api/videos/{id}/score` | Body `{"score": 1-5\|null}` with optional `"labels": ["deep learning", "music"]`. An empty array clears personal tags. Omitting labels preserves them. |
+| `POST /api/videos/{id}/labels` | Disabled. Save personal tags via the score endpoint. |
 | `POST /api/videos/{id}/starred` | Body `{"starred": true\|false}` — plain bookmark flag, independent of watched/score, for a later review pass |
 | `POST /api/videos/{id}/watch_later` | Body `{"watch_later": true\|false}` — queue flag for long videos, independent of starred/score |
 | `GET /api/videos/recommended` | Ranked selection of unwatched, unrated videos. Same filters as Latest, default limit 50, maximum 200, no cursor. |
@@ -400,7 +460,7 @@ project's `.mcp.json`.
 ## Keyboard shortcuts (ui.html)
 
 On a phone, swipe in from the left edge of the main feed to open its menu. On a channel page, that gesture goes back to the screen where you selected the channel.
-The MyFollows icon returns to the main feed. Open **Settings** from the menu and swipe in from the left edge to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
+The MyFollows icon returns to the main feed. On desktop, click **Settings** next to Search. On phones, swipe in from the left edge to open the menu, then tap **Settings**. Swipe in from the left edge again to return to the feed. Press `s` on the main feed to open the menu with a keyboard.
 **Sync** is in Settings. Use the magnifying glass to search and **×** to clear the search and close its bar.
 Swipe left in the player or swipe in from its left edge to return to the main feed. For YouTube, start on the header or beside the embedded video.
 
@@ -417,6 +477,7 @@ Grid (player closed):
 
 Player (open):
 - `1`–`5` — score the current video; the rating dialog shows five clickable stars followed by a single matching description (Bad / Not interested / Fine / Great / Excellent). Text fields retain normal number entry.
+- Click or tap the center of the playing video to pause. Click or tap again to resume.
 - `Space` — pause/resume
 - `↑` — volume +10%, clamped at 100%
 - `↓` — next video. If a score is missing, pauses playback and opens **Rate video**.
@@ -436,7 +497,7 @@ While the player is open, an early window-capture handler owns unmodified Space
 on keydown, keypress and keyup, so document-level speed-controller extensions
 cannot toggle playback a second time. Text inputs and modified shortcuts keep
 their normal behavior; Space activates the focused control in the rating dialog.
-The rail includes a clickable Play / pause button as a fallback. A webpage
+A webpage
 cannot override an extension that has already stopped the event in an earlier
 window-capture listener, or intercept keys inside a cross-origin YouTube frame.
 Those cases may require changing the extension's Space shortcut.

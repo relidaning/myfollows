@@ -6,6 +6,7 @@ import logging
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
+import discussion
 import douyin
 import runtime
 import youtube
@@ -102,6 +103,7 @@ async def youtube_sync_feed(limit: int = 30) -> dict:
 
 
 # Browser operations used by the web service via the same MCP connection.
+mcp.tool(discussion.video_comments)
 mcp.tool(douyin._login_poll_impl, name="douyin_login_poll")
 mcp.tool(douyin._refresh_play_url, name="douyin_refresh_play_url")
 mcp.tool(douyin._unfollow_douyin_creator, name="douyin_unfollow_creator")

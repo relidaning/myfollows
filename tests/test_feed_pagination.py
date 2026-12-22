@@ -25,8 +25,8 @@ class TestConnection(sqlite3.Connection):
 
 class RatingTests(unittest.TestCase):
     def test_creator_preference_around_fine(self):
-        history = [("youtube", str(n), "", "", None, n) for n in range(1, 6)]
-        candidates = [(n, "youtube", str(n), "", "", None) for n in range(1, 7)]
+        history = [("youtube", str(n), "", "", None, None, n) for n in range(1, 6)]
+        candidates = [(n, "youtube", str(n), "", "", None, None) for n in range(1, 7)]
         picks = recommendations.rank(history, candidates, 6)
         self.assertEqual([vid for vid, _ in picks], [5, 4, 3, 6, 2, 1])
         self.assertEqual(picks[2][1], "Explore")
@@ -42,7 +42,7 @@ class FeedPaginationTests(unittest.TestCase):
                        for c in self.columns]
         self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) +
                           ', playback_skipped INTEGER NOT NULL DEFAULT 0)')
-        self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT, summary TEXT)')
+        self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT, summary TEXT, source TEXT)')
         self.conn.execute('CREATE TABLE creators (platform TEXT, name TEXT, unlisted INTEGER)')
         for i in range(123):
             self.conn.execute('INSERT INTO videos (id, platform, title, user, published_at, watched, starred, watch_later, labels) '
@@ -56,7 +56,7 @@ class FeedPaginationTests(unittest.TestCase):
         summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
         routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
-                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_skip_playback'}]
+                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
         scope = dict(recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
@@ -128,7 +128,23 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertEqual(picks(q='missing')['videos'], [])
         self.assertEqual(self.conn.execute('SELECT count(*) FROM video_interactions').fetchone()[0], 3)
 
-    def test_manual_tag_writes_are_disabled(self):
+    def test_personal_tags_with_rating(self):
+        def save(**fields):
+            async def body():
+                return dict(score=4, **fields)
+            request = SimpleNamespace(path_params={'video_id': '000'}, json=body)
+            return asyncio.run(self.scope['api_set_score'](request)).status_code
+
+        self.assertEqual(save(labels=[' deep learning ', 'deep learning', '', '100%']), 200)
+        self.assertEqual(save(), 200)
+        self.assertEqual(save(labels=['invalid,tag']), 400)
+        videos = self.page(label='100%')['videos']
+        self.assertEqual(videos[0]['labels'], ['deep learning', '100%'])
+        self.assertEqual(videos[0]['interest_score'], 4)
+        self.assertEqual(save(labels=[]), 200)
+        self.assertEqual(self.page(label='100%')['videos'], [])
+
+    def test_standalone_tag_writes_are_disabled(self):
         self.assertEqual(asyncio.run(self.label_route(None)).status_code, 403)
         self.assertEqual(self.conn.execute("SELECT labels FROM videos WHERE id='000'").fetchone()[0], 'english')
 

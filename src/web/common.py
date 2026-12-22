@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import sqlite3
+import secrets
 from typing import Optional
 
 import runtime
@@ -46,6 +47,25 @@ def _db() -> sqlite3.Connection:
         conn.close()
         raise
     return conn
+
+
+def posting_key():
+    """The web and media containers share the same private DB directory."""
+    path = DB_PATH.parent / "comment-key"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if not path.exists():
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as stream:
+                stream.write(secrets.token_urlsafe(24) + "\n")
+        except FileExistsError:
+            pass
+    return path.read_text().strip()
+
+
+def comment_access(key):
+    expected = posting_key()
+    return bool(expected and key and secrets.compare_digest(expected.encode(), key.encode()))
 
 
 def get_browser_session(platform: str) -> Optional[dict]:
@@ -239,6 +259,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             feed_type TEXT,
             position INTEGER,
             recommendation_version TEXT
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS comment_threads (
+            id INTEGER PRIMARY KEY, video_id TEXT NOT NULL, platform TEXT NOT NULL,
+            title TEXT, parent TEXT NOT NULL, body TEXT NOT NULL, next_check INTEGER NOT NULL,
+            failed INTEGER NOT NULL DEFAULT 0, UNIQUE(platform,video_id,parent)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS comment_replies (
+            thread INTEGER NOT NULL, remote_id TEXT NOT NULL, author TEXT, body TEXT NOT NULL,
+            seen INTEGER NOT NULL DEFAULT 0, UNIQUE(thread,remote_id)
         )
     """)
     creator_info = list(conn.execute("PRAGMA table_info(creators)"))

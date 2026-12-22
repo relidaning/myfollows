@@ -36,8 +36,9 @@ if __name__ == '__main__':
     uri = runtime.configured_db_path().resolve().as_uri() + '?mode=ro'
     with closing(sqlite3.connect(uri, uri=True)) as db:
         evaluate(db.execute("""
-            SELECT v.id, v.platform, v.user, v.title, v.labels, f.tags, f.interest_score
+            SELECT v.id, v.platform, v.user, v.title, v.labels, s.tags, s.source, f.interest_score
             FROM videos v JOIN recommendation_feedback f ON f.video_id = v.id
+            LEFT JOIN video_summaries s ON s.video_id=v.id AND s.status IN ('ready','classified')
             WHERE f.interest_score BETWEEN 1 AND 5
             ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC
         """).fetchall())

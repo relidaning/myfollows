@@ -19,16 +19,20 @@ def features(title, labels, tags):
     return terms, categories, topics
 
 
+def tag_confidence(source):
+    return {'title': .25, 'description': .6, 'captions': .9}.get(source, 1)
+
+
 def rank(history, candidates, limit):
     """Shrink sparse estimates toward the neutral three-star score. Missing features add zero."""
     if not history:
         return [(row[0], 'Latest') for row in candidates[:limit]]
     total, count = Counter(), Counter()
-    for platform, creator, title, labels, tags, rating in history:
+    for platform, creator, title, labels, tags, source, rating in history:
         keys = features(title, labels, tags) + ({(platform, creator)},)
         for group, values in enumerate(keys):
             for key in values:
-                total[group, key] += WEIGHT[rating]
+                total[group, key] += WEIGHT[rating] * (tag_confidence(source) if group == 2 else 1)
                 count[group, key] += 1
 
     def signal(group, values):
@@ -38,11 +42,11 @@ def rank(history, candidates, limit):
 
     reasons = ('Similar titles', 'Related category', 'Related tags', 'Creator you like')
     pool = []
-    for index, (vid, platform, creator, title, labels, tags) in enumerate(candidates):
+    for index, (vid, platform, creator, title, labels, tags, source) in enumerate(candidates):
         author = (platform, creator)
         groups = features(title, labels, tags) + ({author},)
         parts = [w * signal(i, values) for i, (values, w) in
-                 enumerate(zip(groups, (.35, .2, .1, .35)))]
+                 enumerate(zip(groups, (.35, .2, .1 * tag_confidence(source), .35)))]
         reason = reasons[parts.index(max(parts))] if max(parts) > 0 else 'Explore'
         score = sum(parts) + .06 / (1 + index / 100)
         pool.append((score, vid, author, reason))
@@ -64,14 +68,15 @@ def rank(history, candidates, limit):
 
 def select_picks(conn, query, params, limit):
     history = conn.execute("""
-        SELECT f.platform, f.creator, v.title, v.labels, f.tags, f.interest_score
+        SELECT f.platform, f.creator, v.title, v.labels, s.tags, s.source, f.interest_score
         FROM recommendation_feedback f JOIN videos v ON v.id = f.video_id
+        LEFT JOIN video_summaries s ON s.video_id=f.video_id AND s.status IN ('ready','classified')
         WHERE f.interest_score BETWEEN 1 AND 5
     """).fetchall()
     candidates = conn.execute(f"""
-        SELECT c.id, c.platform, c.user, c.title, c.labels, s.tags
+        SELECT c.id, c.platform, c.user, c.title, c.labels, s.tags, s.source
         FROM ({query}) c LEFT JOIN video_summaries s
-        ON s.video_id = c.id AND s.status = 'ready'
+        ON s.video_id = c.id AND s.status IN ('ready','classified')
         ORDER BY COALESCE(c.published_at, '') DESC, c.id DESC
     """, params).fetchall()
     return rank(history, candidates, limit)

@@ -97,8 +97,13 @@ def main():
         for score, label in enumerate(["Bad", "Not interested", "Fine", "Great", "Excellent"], 1):
             star = page.locator(f'#playerStars [data-score="{score}"]')
             assert star.get_attribute("aria-label").endswith(f": {label}")
-        page.keyboard.press("Enter")
+        personal = page.get_by_label("My tags", exact=True)
+        personal.fill(" deep learning，2026, deep learning ")
+        personal.press("Enter")
         page.wait_for_function("currentVideo.id === 'second'")
+        assert personal.input_value() == ""
+        assert any(url.endswith("/first/score") and data.get("labels") == ["deep learning", "2026"]
+                   for url, data in writes)
         toggle.tap()
         assert popup.get_by_text("Queued for summarization.").is_visible()
         assert popup.get_by_text("Based on description").count() == 0

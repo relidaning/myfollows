@@ -8,6 +8,22 @@ from playwright.sync_api import sync_playwright
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def check_desktop_settings(page):
+    settings_button = page.locator("#feedHeader").get_by_role("button", name="Settings", exact=True)
+    settings_heading = page.get_by_role("heading", name="Settings", exact=True)
+    settings_button.click()
+    assert settings_heading.is_visible()
+    assert settings_heading.evaluate("element => document.activeElement === element")
+    assert page.evaluate("location.hash") == "#settings"
+    assert settings_button.is_hidden()
+    page.go_back()
+    settings_button.wait_for()
+    settings_button.press("Space")
+    assert settings_heading.is_visible()
+    page.get_by_role("button", name="Back to feed").click()
+    assert settings_button.is_visible()
+
+
 def check_mobile_navigation(browser, serve):
     page = browser.new_page(viewport={"width": 390, "height": 844}, has_touch=True, is_mobile=True)
     video = {"id": "example", "platform": "youtube", "title": "Example", "user": "Channel 01",
@@ -57,7 +73,7 @@ def check_mobile_navigation(browser, serve):
     assert search.is_hidden()
     assert 0 <= initial_logo["x"] <= 24
     assert feed_bar.get_by_role("button").count() == 2
-    assert feed_bar.get_by_text("Settings", exact=True).count() == 0
+    assert feed_bar.get_by_text("Settings", exact=True).is_hidden()
     swipe(378, 150, -160, 2)
     swipe(170, 150, 130, 2)
     assert menu.is_hidden()
@@ -149,7 +165,24 @@ def check_mobile_navigation(browser, serve):
     player_bar.wait_for()
     assert player_bar.bounding_box() == feed_bar.bounding_box()
     assert player_bar.get_by_role("button").count() == 1
+    assert page.locator("#playerMediaWrap").get_by_role("button", name="Comments").is_visible()
     assert player_bar.locator("img").bounding_box() == initial_logo
+    page.evaluate("""() => {
+        window.tapCommands = [];
+        const send = ytCommand;
+        ytCommand = (cmd, args) => {
+            if (['pauseVideo','playVideo'].includes(cmd)) tapCommands.push(cmd);
+            send(cmd, args);
+        };
+        window.dispatchEvent(new MessageEvent('message', {
+            origin:'https://www.youtube.com', source:playerFrame.contentWindow,
+            data:JSON.stringify({event:'onStateChange',info:1})
+        }));
+    }""")
+    picture = page.locator("#playerFrame").bounding_box()
+    for _ in range(2):
+        page.touchscreen.tap(picture['x'] + picture['width']/2, picture['y'] + picture['height']/2)
+    assert page.evaluate("tapCommands") == ["pauseVideo", "playVideo"]
     swipe(12, 24, 30, 1)
     assert player_bar.is_visible()
     swipe(260, 24, -160, 1)
@@ -242,6 +275,8 @@ def main():
         page.route("**/*", serve)
         page.goto("http://myfollows.test/")
 
+        check_desktop_settings(page)
+
         def page_colors():
             return page.eval_on_selector_all(
                 "html, body, #playerOverlay", "(els) => els.map(el => getComputedStyle(el).backgroundColor)"
@@ -290,6 +325,17 @@ def main():
                 data:JSON.stringify({event,info})
             }))""", {"event": event, "info": info})
 
+        # Clicking the picture sends exactly one command and leaves controls usable.
+        state("onStateChange", 1)
+        frame = page.locator("#playerFrame").bounding_box()
+        center = (frame["x"] + frame["width"]/2, frame["y"] + frame["height"]/2)
+        page.mouse.click(*center)
+        assert page.evaluate("commands.at(-1)") == "pauseVideo"
+        state("onStateChange", 2)
+        page.mouse.click(*center)
+        assert page.evaluate("commands.slice(-2)") == ["pauseVideo", "playVideo"]
+        state("onStateChange", 1)
+
         # P pauses the video; Space resumes from the parent page.
         assert page.locator("#playerProgressTrack").count() == 0
         assert page.locator("#playerSeek").count() == 0
@@ -336,8 +382,24 @@ def main():
         assert page.evaluate("playerVideo.paused")
         page.keyboard.press("Space")
         page.wait_for_function("!playerVideo.paused")
+        page.evaluate("""() => {
+            window.spacePaused = new Promise(resolve =>
+                playerVideo.addEventListener('pause', () => resolve(true), {once:true}));
+        }""")
         page.keyboard.press("Space")
-        page.wait_for_function("playerVideo.paused")
+        page.evaluate("spacePaused")
+        assert page.evaluate("playerVideo.paused")
+        video = page.locator("#playerVideo")
+        page.evaluate("""() => {
+            window.nativeChanges = [];
+            for (const name of ['play','pause']) playerVideo.addEventListener(name, () => nativeChanges.push(name));
+        }""")
+        video.click()
+        page.wait_for_function("!playerVideo.paused", timeout=3000)
+        video.click()
+        page.wait_for_function("playerVideo.paused", timeout=3000)
+        page.wait_for_function("nativeChanges.length >= 2", timeout=3000)
+        assert page.evaluate("nativeChanges") == ["play", "pause"], page.evaluate("nativeChanges")
         for width, height in [(1440,900), (390,844), (844,390)]:
             page.set_viewport_size({"width":width,"height":height})
             page.evaluate("id => openPlayer({id,platform:'youtube',title:'Example',labels:[]})", f"layout-{width}")
@@ -346,8 +408,13 @@ def main():
                 const text=playerTitle.getBoundingClientRect();
                 return Math.abs(media.left-text.left)<1;
             }""")
+            state("onStateChange", 1)
             media=page.locator("#playerFrame").bounding_box()
             timeline = page.frame_locator("#playerFrame").get_by_role("slider", name="Timeline")
+            # Wait for the new iframe after a viewport change before measuring its controls.
+            page.locator("#playerFrame").element_handle().content_frame().wait_for_url(
+                f"https://www.youtube.com/embed/layout-{width}?*")
+            timeline.hover(trial=True)
             track = timeline.bounding_box()
             y = track["y"] + track["height"] / 2
             page.mouse.move(track["x"] + 8, y)

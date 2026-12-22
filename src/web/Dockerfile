@@ -7,6 +7,6 @@ COPY src/web/requirements.txt src/web/requirements.txt
 RUN python -m pip install --no-cache-dir -r src/web/requirements.txt
 COPY config.toml ./
 COPY src/web/common.py src/web/runtime.py src/web/
-COPY src/web/recommendations.py src/web/server.py src/web/sync_state.py src/web/summaries.py src/web/ui.html src/web/
+COPY src/web/comments.py src/web/recommendations.py src/web/server.py src/web/sync_state.py src/web/summaries.py src/web/ui.html src/web/
 COPY src/web/pwa src/web/pwa
 CMD ["python", "src/web/server.py"]

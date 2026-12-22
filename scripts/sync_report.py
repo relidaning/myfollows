@@ -33,7 +33,7 @@ def aggregate(root, days=7, today=None, mode="sync"):
                         continue
                     op = json.loads(event[len(prefix):])
                     if mode == 'summary':
-                        op['ok'] = op['status'] in ('ready', 'unavailable')
+                        op['ok'] = op['status'] in ('ready', 'classified')
                         op['fetched'] = int(op['status'] == 'ready')
                     if not isinstance(op['ok'], bool) or op['duration_seconds'] < 0 or op['fetched'] < 0:
                         raise ValueError()
@@ -53,7 +53,7 @@ def aggregate(root, days=7, today=None, mode="sync"):
 def render(rows, malformed, mode="sync"):
     title = "Summary attempts" if mode == "summary" else "Sync history"
     items = "Summaries generated" if mode == "summary" else "Items fetched"
-    coverage = ("Each attempt is counted, including retries. Items with unavailable source material do not count as failures."
+    coverage = ("Each attempt is counted, including retries. Unavailable and failed attempts count as failures. Title-only tags do not count as summaries."
                 if mode == "summary" else
                 "Scheduled, startup and background manual operations. Partial syncs count as failures. Fetched items include existing videos.")
     body = []
