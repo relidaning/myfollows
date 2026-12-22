@@ -3,7 +3,7 @@ from collections import Counter
 import json
 import re
 
-WEIGHT = {1: -1, 2: -.2, 3: .4, 4: .8, 5: 1}
+WEIGHT = {1: -1, 2: -.5, 3: 0, 4: .5, 5: 1}
 WORDS = re.compile(r'[a-z0-9]{3,}|[\u3400-\u9fff]+')
 
 
@@ -20,16 +20,15 @@ def features(title, labels, tags):
 
 
 def rank(history, candidates, limit):
-    """Shrink sparse estimates toward the user's mean. Missing features add zero."""
+    """Shrink sparse estimates toward the neutral three-star score. Missing features add zero."""
     if not history:
         return [(row[0], 'Latest') for row in candidates[:limit]]
-    mean = sum(WEIGHT[row[-1]] for row in history) / (len(history) + 10)
     total, count = Counter(), Counter()
     for platform, creator, title, labels, tags, rating in history:
         keys = features(title, labels, tags) + ({(platform, creator)},)
         for group, values in enumerate(keys):
             for key in values:
-                total[group, key] += WEIGHT[rating] - mean
+                total[group, key] += WEIGHT[rating]
                 count[group, key] += 1
 
     def signal(group, values):

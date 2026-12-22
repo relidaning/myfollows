@@ -416,7 +416,7 @@ Grid (player closed):
   toggles it back to unscored.
 
 Player (open):
-- `1`–`5` — score the current video; the rating dialog shows five clickable stars followed by a single matching description (Not interesting / Fine / Great / Excellent / Unbelievable). Text fields retain normal number entry.
+- `1`–`5` — score the current video; the rating dialog shows five clickable stars followed by a single matching description (Bad / Not interested / Fine / Great / Excellent). Text fields retain normal number entry.
 - `Space` — pause/resume
 - `↑` — volume +10%, clamped at 100%
 - `↓` — next video. If a score is missing, pauses playback and opens **Rate video**.
@@ -537,7 +537,9 @@ Closing the player also refreshes the selection. With no ratings it shows
 the newest eligible videos.
 
 The local ranker in `src/web/recommendations.py` learns from your explicit
-scores across both platforms. It matches title words and Chinese character
+scores across both platforms. Scores 1 and 2 discourage similar videos, 3 is
+neutral, and 4 and 5 encourage similar videos. The outer scores carry twice
+the weight of 2 and 4. This applies to existing ratings too. It matches title words and Chinese character
 pairs, legacy categories, available AI tags and creators within each platform.
 It gives sparse matches less weight, favors recent uploads, penalizes repeated
 creators and reserves every tenth slot for discovery. The ranker uses no

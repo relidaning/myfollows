@@ -93,7 +93,10 @@ def main():
         assert page.locator("#playerRatingTags button, #labelAddBtn, #recommendedBtn").count() == 0
         page.wait_for_function("document.activeElement?.dataset.score === '1'")
         page.keyboard.press("3")
-        assert page.locator("#playerScoreDescription").inner_text() == "Great"
+        assert page.locator("#playerScoreDescription").inner_text() == "Fine"
+        for score, label in enumerate(["Bad", "Not interested", "Fine", "Great", "Excellent"], 1):
+            star = page.locator(f'#playerStars [data-score="{score}"]')
+            assert star.get_attribute("aria-label").endswith(f": {label}")
         page.keyboard.press("Enter")
         page.wait_for_function("currentVideo.id === 'second'")
         toggle.tap()

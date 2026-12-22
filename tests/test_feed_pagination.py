@@ -23,6 +23,15 @@ class TestConnection(sqlite3.Connection):
         pass  # Route owns close; keep this one in-memory fixture for subsequent pages.
 
 
+class RatingTests(unittest.TestCase):
+    def test_creator_preference_around_fine(self):
+        history = [("youtube", str(n), "", "", None, n) for n in range(1, 6)]
+        candidates = [(n, "youtube", str(n), "", "", None) for n in range(1, 7)]
+        picks = recommendations.rank(history, candidates, 6)
+        self.assertEqual([vid for vid, _ in picks], [5, 4, 3, 6, 2, 1])
+        self.assertEqual(picks[2][1], "Explore")
+
+
 class FeedPaginationTests(unittest.TestCase):
     def setUp(self):
         tree = ast.parse((ROOT / 'src/web/common.py').read_text())
