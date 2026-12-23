@@ -1,5 +1,6 @@
 """MyFollows web UI, REST API, and scheduled sync."""
 import asyncio
+from contextlib import closing
 import base64
 import binascii
 import datetime
@@ -211,7 +212,7 @@ def _json_gz(request: Request, data: dict) -> Response:
 
 @route("/api/videos", methods=["GET"])
 async def api_videos(request: Request) -> Response:
-    return _list_videos(request)
+    return await asyncio.to_thread(_list_videos, request)
 
 
 def _list_videos(request, recommended=False):
@@ -374,6 +375,10 @@ async def api_interactions(request: Request) -> Response:
             return JSONResponse({"error": "Invalid interaction"}, status_code=400)
         rows.append((event["type"], event["feed"], event["position"],
                      "local-v1" if event["feed"] == "for_you" else None, event["id"]))
+    return await asyncio.to_thread(_record_events, rows)
+
+
+def _record_events(rows):
     conn = _db()
     try:
         with conn:
@@ -390,6 +395,10 @@ async def api_interactions(request: Request) -> Response:
 async def api_skip_playback(request: Request) -> Response:
     """Exclude a playback skip from recommendation feedback without changing its rating."""
     video_id = request.path_params["video_id"]
+    return await asyncio.to_thread(_skip_video, video_id)
+
+
+def _skip_video(video_id):
     conn = _db()
     try:
         with conn:
@@ -403,7 +412,7 @@ async def api_skip_playback(request: Request) -> Response:
 
 
 @route("/api/videos/{video_id}/play_completed", methods=["POST"])
-async def api_play_completed(request: Request) -> Response:
+def api_play_completed(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     conn = _db()
     try:
@@ -424,6 +433,10 @@ async def api_toggle_watched(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     body = await request.json()
     watched = bool(body.get("watched", True))
+    return await asyncio.to_thread(_set_watched, video_id, watched)
+
+
+def _set_watched(video_id, watched):
     conn = _db()
     conn.execute("UPDATE videos SET watched = ? WHERE id = ?", (1 if watched else 0, video_id))
     conn.commit()
@@ -463,7 +476,7 @@ async def api_toggle_starred(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     body = await request.json()
     starred = bool(body.get("starred", True))
-    return _save_feedback(video_id, "starred", starred, "starred")
+    return await asyncio.to_thread(_save_feedback, video_id, "starred", starred, "starred")
 
 
 @route("/api/videos/{video_id}/watch_later", methods=["POST"])
@@ -476,7 +489,7 @@ async def api_toggle_watch_later(request: Request) -> Response:
     video_id = request.path_params["video_id"]
     body = await request.json()
     watch_later = bool(body.get("watch_later", True))
-    return _save_feedback(video_id, "watch_later", watch_later, "watch_later")
+    return await asyncio.to_thread(_save_feedback, video_id, "watch_later", watch_later, "watch_later")
 
 
 @route("/api/videos/{video_id}/score", methods=["POST"])
@@ -497,7 +510,7 @@ async def api_set_score(request: Request) -> Response:
         if not isinstance(items, list) or any(not isinstance(t, str) or "," in t or "，" in t for t in items):
             return JSONResponse({"error": "Expected a list of individual tags."}, status_code=400)
         labels = ",".join(dict.fromkeys(t.strip() for t in items if t.strip()))
-    return _save_feedback(video_id, "interest_score", score, event, body.get("exposure"), labels)
+    return await asyncio.to_thread(_save_feedback, video_id, "interest_score", score, event, body.get("exposure"), labels)
 
 
 @route("/api/videos/{video_id}/ai-tag", methods=["POST"])
@@ -507,6 +520,10 @@ async def api_ai_tag(request: Request) -> Response:
     tag, enabled = body.get("tag"), body.get("enabled")
     if not isinstance(tag, str) or not isinstance(enabled, bool):
         return JSONResponse({"error": "Expected tag and enabled."}, status_code=400)
+    return await asyncio.to_thread(_set_ai_tag, video_id, tag, enabled)
+
+
+def _set_ai_tag(video_id, tag, enabled):
     conn = _db()
     try:
         with conn:
@@ -546,7 +563,7 @@ async def _remove_creator(job_id: str, video_id: str, platform: str, creator: st
         except ToolUnavailable as exc:
             result = {"error": str(exc)}
 
-        deleted = common.block_creator(platform, creator, video_id)
+        deleted = await asyncio.to_thread(common.block_creator, platform, creator, video_id)
         job.update(status="done", live_unfollowed=bool(result.get("ok")),
                    live_error=result.get("error"), videos_deleted=deleted)
         _log.info("Creator removal finished on %s (live_confirmed=%s)", platform, job["live_unfollowed"])
@@ -557,13 +574,16 @@ async def _remove_creator(job_id: str, video_id: str, platform: str, creator: st
         asyncio.get_running_loop().call_later(600, _creator_removals.pop, job_id, None)
 
 
+def _video_row(query, video_id):
+    with closing(_db()) as conn:
+        return conn.execute(query, (video_id,)).fetchone()
+
+
 @route("/api/videos/{video_id}/unfollow_creator", methods=["POST"])
 async def api_unfollow_creator(request: Request) -> Response:
     """Queue account-level removal followed by the local purge."""
     video_id = request.path_params["video_id"]
-    conn = _db()
-    row = conn.execute("SELECT platform, creator_id FROM videos WHERE id = ?", (video_id,)).fetchone()
-    conn.close()
+    row = await asyncio.to_thread(_video_row, "SELECT platform, creator_id FROM videos WHERE id=?", video_id)
     if not row:
         return JSONResponse({"error": "Unknown video"}, status_code=404)
     platform, creator = row
@@ -606,6 +626,10 @@ async def api_unlist_creator(request: Request) -> Response:
     unlisted = bool(body.get("unlisted", True))
     if not platform or not name:
         return JSONResponse({"error": "platform and name are required"}, status_code=400)
+    return await asyncio.to_thread(_set_unlisted, platform, name, unlisted)
+
+
+def _set_unlisted(platform, name, unlisted):
     conn = _db()
     conn.execute(
         "INSERT INTO creators (name, platform, unlisted) VALUES (?, ?, ?) "
@@ -618,7 +642,7 @@ async def api_unlist_creator(request: Request) -> Response:
 
 
 @route("/api/creators", methods=["GET"])
-async def api_creators(request: Request) -> Response:
+def api_creators(request: Request) -> Response:
     platform_param = request.query_params.get("platform")
     conn = _db()
     # Counts of videos still needing review come from one grouped pass, joined to
@@ -681,9 +705,7 @@ async def api_play(request: Request) -> Response:
     requests so the browser's scrubber/seek still works.
     """
     video_id = request.path_params["video_id"]
-    conn = _db()
-    row = conn.execute("SELECT play_url FROM videos WHERE id = ?", (video_id,)).fetchone()
-    conn.close()
+    row = await asyncio.to_thread(_video_row, "SELECT play_url FROM videos WHERE id=?", video_id)
     if not row or not row[0]:
         return JSONResponse({"error": "no play_url for this video"}, status_code=404)
     play_url = row[0]
@@ -878,7 +900,7 @@ async def video_comments(request: Request) -> Response:
     posting = request.method == "POST"
     args = {}
     if posting:
-        key = _comment_key(request)
+        key = await asyncio.to_thread(_comment_key, request)
         if not key:
             return JSONResponse({"error": "Check your posting key."}, status_code=403)
         body = await request.json()
@@ -886,11 +908,7 @@ async def video_comments(request: Request) -> Response:
         if not isinstance(text, str) or not 1 <= len(text.strip()) <= 500:
             return JSONResponse({"error": "Enter 1–500 characters."}, status_code=400)
         args = {"text": text.strip(), "key": key}
-    conn = _db()
-    try:
-        video = conn.execute("SELECT platform,title FROM videos WHERE id=?", (vid,)).fetchone()
-    finally:
-        conn.close()
+    video = await asyncio.to_thread(_video_row, "SELECT platform,title FROM videos WHERE id=?", vid)
     if not video:
         return JSONResponse({"error": "Unknown video."}, status_code=404)
     platform, title = video
@@ -898,34 +916,34 @@ async def video_comments(request: Request) -> Response:
     if not posting:
         result["requires_key"] = not _local_comment_request(request)
     if posting and result.get("posted"):
-        comments.remember(vid, platform, title, result["posted"])
+        await asyncio.to_thread(comments.remember, vid, platform, title, result["posted"])
     return JSONResponse(result, status_code=502 if "error" in result else 200)
 
 
 @route("/api/replies", methods=["GET", "POST"])
 async def reply_inbox(request: Request) -> Response:
-    if not _comment_key(request):
+    if not await asyncio.to_thread(_comment_key, request):
         return JSONResponse({"error": "Enter your posting key."}, status_code=403)
     if request.method == "POST":
         ids = (await request.json()).get("seen")
         if not isinstance(ids, list) or len(ids) > 100 or not all(type(i) is int for i in ids):
             return JSONResponse({"error": "Invalid reply list."}, status_code=400)
-        conn = _db()
-        try:
-            with conn:
-                conn.executemany("UPDATE comment_replies SET seen=1 WHERE rowid=?", [(i,) for i in ids])
-        finally:
-            conn.close()
-    return JSONResponse(comments.inbox(), headers={"Cache-Control": "no-store"})
+        await asyncio.to_thread(_mark_seen, ids)
+    return JSONResponse(await asyncio.to_thread(comments.inbox), headers={"Cache-Control": "no-store"})
+
+
+def _mark_seen(ids):
+    with closing(_db()) as conn, conn:
+        conn.executemany("UPDATE comment_replies SET seen=1 WHERE rowid=?", [(i,) for i in ids])
 
 
 @route("/api/videos/{video_id}/summary", methods=["GET"])
-async def api_summary(request: Request) -> Response:
+def api_summary(request: Request) -> Response:
     return JSONResponse(summaries.get_summary(request.path_params["video_id"]))
 
 
 @route("/api/videos/{video_id}/summary/retry", methods=["POST"])
-async def retry_summary(request: Request) -> Response:
+def retry_summary(request: Request) -> Response:
     if not runtime.SUMMARY_ENABLED:
         return JSONResponse({"error": "AI summaries are disabled."}, status_code=409)
     conn = _db()
@@ -947,7 +965,7 @@ async def summary_status(request: Request) -> Response:
 
 
 @route("/api/summaries/backfill", methods=["POST"])
-async def api_summary_backfill(request: Request) -> Response:
+def api_summary_backfill(request: Request) -> Response:
     if not runtime.SUMMARY_ENABLED:
         return JSONResponse({"error": "AI summaries are disabled."}, status_code=409)
     return JSONResponse({"queued": summaries.queue_backfill()}, status_code=202)

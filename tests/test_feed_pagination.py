@@ -37,7 +37,7 @@ class FeedPaginationTests(unittest.TestCase):
         tree = ast.parse((ROOT / 'src/web/common.py').read_text())
         self.columns = ast.literal_eval(next(n.value for n in tree.body if isinstance(n, ast.Assign)
             and any(isinstance(t, ast.Name) and t.id == '_VIDEO_COLUMNS' for t in n.targets)))
-        self.conn = sqlite3.connect(':memory:', factory=TestConnection)
+        self.conn = sqlite3.connect(':memory:', factory=TestConnection, check_same_thread=False)
         definitions = [f'{c} INTEGER' if c in ('watched', 'starred', 'watch_later', 'interest_score') else f'{c} TEXT'
                        for c in self.columns]
         self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) +
@@ -60,10 +60,10 @@ class FeedPaginationTests(unittest.TestCase):
         summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
         routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
-                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_ai_tag', 'api_skip_playback'}]
+                  and n.name in {'_set_ai_tag', '_skip_video', '_record_events', '_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_ai_tag', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
-        scope = dict(recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
+        scope = dict(asyncio=asyncio, recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
                      _VIDEO_COLUMNS=self.columns,
                      _db=lambda: self.conn, _json_gz=lambda request, payload: payload,
                      JSONResponse=lambda payload, status_code=200: SimpleNamespace(payload=payload, status_code=status_code))
