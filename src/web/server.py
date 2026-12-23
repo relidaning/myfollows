@@ -287,7 +287,7 @@ def _list_videos(request, recommended=False):
             OR INSTR(CASEFOLD(v.user), ?) > 0
             OR EXISTS (
                 SELECT 1 FROM active_summary_tags AS s, json_each(s.tags) AS tag
-                WHERE s.video_id = v.id AND s.status = 'ready'
+                WHERE s.video_id = v.id AND s.status IN ('ready','classified')
                   AND INSTR(CASEFOLD(tag.value), ?) > 0
             ))""")
         params.extend([search, search, search])
@@ -546,7 +546,7 @@ async def _remove_creator(job_id: str, video_id: str, platform: str, creator: st
         except ToolUnavailable as exc:
             result = {"error": str(exc)}
 
-        deleted = common.block_creator(platform, creator)
+        deleted = common.block_creator(platform, creator, video_id)
         job.update(status="done", live_unfollowed=bool(result.get("ok")),
                    live_error=result.get("error"), videos_deleted=deleted)
         _log.info("Creator removal finished on %s (live_confirmed=%s)", platform, job["live_unfollowed"])
@@ -562,18 +562,19 @@ async def api_unfollow_creator(request: Request) -> Response:
     """Queue account-level removal followed by the local purge."""
     video_id = request.path_params["video_id"]
     conn = _db()
-    row = conn.execute("SELECT platform, user FROM videos WHERE id = ?", (video_id,)).fetchone()
+    row = conn.execute("SELECT platform, creator_id FROM videos WHERE id = ?", (video_id,)).fetchone()
     conn.close()
     if not row:
         return JSONResponse({"error": "Unknown video"}, status_code=404)
     platform, creator = row
+    key = (platform, creator, None if creator else video_id)
 
     for job_id, job in _creator_removals.items():
-        if job["status"] == "pending" and job["creator"] == row:
+        if job["status"] == "pending" and job["creator"] == key:
             return JSONResponse({"job_id": job_id}, status_code=202)
 
     job_id = uuid.uuid4().hex
-    _creator_removals[job_id] = {"status": "pending", "creator": row}
+    _creator_removals[job_id] = {"status": "pending", "creator": key}
     return JSONResponse(
         {"job_id": job_id}, status_code=202,
         background=BackgroundTask(_remove_creator, job_id, video_id, platform, creator),

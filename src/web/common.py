@@ -21,7 +21,7 @@ DB_PATH = runtime.configured_db_path()
 _VIDEO_COLUMNS = [
     "id", "platform", "url", "title", "user", "published_at", "content",
     "thumbnail_url", "play_url", "watched", "fetched_at",
-    "interest_score", "labels", "starred", "watch_later",
+    "interest_score", "labels", "starred", "watch_later", "creator_id",
 ]
 
 
@@ -204,14 +204,12 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
-    # Creators explicitly unfollowed through the app (see block_creator) —
-    # separate from `creators`/`unlisted` because that row (and the videos
-    # it owns) gets fully deleted on unfollow; this table is the only thing
-    # left to remember "don't bring them back" by. upsert_creators/
-    # upsert_videos consult it so a sync can't resurrect someone we've
-    # unfollowed just because the real platform-side unfollow silently
-    # failed (a known risk — see _unfollow_douyin_creator's docstring) and
-    # they're technically still in the live follow list.
+    # Retain existing name-based blocks for compatibility with earlier databases.
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS removal_blocks (
+            platform TEXT, kind TEXT, target TEXT, PRIMARY KEY(platform, kind, target)
+        )
+    """)
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS blocked_creators (
@@ -250,6 +248,9 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     """)
     _ensure_tag_preferences(conn)
     video_cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
+    if "creator_id" not in video_cols:
+        conn.execute("ALTER TABLE videos ADD COLUMN creator_id TEXT")
+    conn.execute("CREATE INDEX IF NOT EXISTS videos_owner ON videos(platform,creator_id)")
     if "play_url" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN play_url TEXT")
     if "platform" not in video_cols:
@@ -357,6 +358,9 @@ def upsert_videos(videos: list[dict], platform: str) -> tuple[int, int]:
     }
     if blocked:
         videos = [v for v in videos if v["user"] not in blocked]
+    targets = set(conn.execute("SELECT kind,target FROM removal_blocks WHERE platform=?", (platform,)))
+    videos = [v for v in videos if ("video", v["id"]) not in targets
+              and ("creator", v.get("creator_id")) not in targets]
     if not videos:
         total = conn.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
         conn.close()
@@ -372,14 +376,15 @@ def upsert_videos(videos: list[dict], platform: str) -> tuple[int, int]:
     for v in videos:
         conn.execute(
             "INSERT INTO videos "
-            "(id, platform, url, title, user, published_at, content, thumbnail_url, play_url, watched, fetched_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?) "
+            "(id, platform, url, title, user, published_at, content, thumbnail_url, play_url, watched, fetched_at, creator_id) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
+            "creator_id = COALESCE(NULLIF(excluded.creator_id, ''), creator_id), "
             "play_url = COALESCE(NULLIF(excluded.play_url, ''), play_url), "
             "thumbnail_url = COALESCE(NULLIF(excluded.thumbnail_url, ''), thumbnail_url)",
             (
                 v["id"], platform, v["url"], v["title"], v["user"], v["published_at"],
-                v["content"], v.get("thumbnail_url", ""), v.get("play_url", ""), now,
+                v["content"], v.get("thumbnail_url", ""), v.get("play_url", ""), now, v.get("creator_id") or None,
             ),
         )
     conn.commit()
@@ -414,22 +419,21 @@ def upsert_creators(creators: list[dict], platform: str) -> None:
     conn.close()
 
 
-def block_creator(platform: str, name: str) -> int:
-    """Marks a creator as unfollowed-by-the-app: records them in
-    blocked_creators (so future syncs skip them even if the real platform
-    unfollow failed — see the table's own docstring), then deletes their
-    existing creators row and all their videos. Returns the number of
-    videos deleted."""
-    conn = _db()
-    now = datetime.datetime.now().isoformat(timespec="seconds")
-    conn.execute(
-        "INSERT INTO blocked_creators (name, platform, blocked_at) VALUES (?, ?, ?) "
-        "ON CONFLICT(platform, name) DO UPDATE SET blocked_at = excluded.blocked_at",
-        (name, platform, now),
-    )
-    cur = conn.execute("DELETE FROM videos WHERE platform = ? AND user = ?", (platform, name))
-    deleted = cur.rowcount
-    conn.execute("DELETE FROM creators WHERE platform = ? AND name = ?", (platform, name))
-    conn.commit()
-    conn.close()
-    return deleted
+def block_creator(platform, creator_id, video_id):
+    """Keep ambiguous legacy rows, even if their display names match."""
+    with closing(_db()) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if creator_id:
+            conn.execute("INSERT OR IGNORE INTO removal_blocks VALUES (?, 'creator', ?)",
+                         (platform, creator_id))
+            rows = conn.execute("SELECT id FROM videos WHERE platform=? AND creator_id=?",
+                                (platform, creator_id))
+            ids = [row[0] for row in rows]
+        else:
+            ids = [video_id]
+        # A later scrape may be missing the channel ID.
+        conn.executemany("INSERT OR IGNORE INTO removal_blocks VALUES (?, 'video', ?)",
+                         [(platform, vid) for vid in ids])
+        conn.executemany("DELETE FROM videos WHERE platform=? AND id=?",
+                         [(platform, vid) for vid in ids])
+        return len(ids)

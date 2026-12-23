@@ -153,6 +153,7 @@ function context(fetch) {
     playerOverlay: {classList: {contains: () => true}},
     playerSheet: {classList: {contains: () => false}},
     playerAiPanel: {contains: () => false},
+    playerRatingTags: {contains: () => false},
     goToVideo(delta) {assert.equal(delta, 1); navigations++;}};
   vm.createContext(keyboard);
   vm.runInContext(html.slice(html.indexOf("document.addEventListener('keydown',"), html.indexOf('const PLAY_ICON')), keyboard);

@@ -182,6 +182,12 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertEqual([v['id'] for v in self.page(limit='50', q='STRASSE')['videos']], ['000'])
         self.assertEqual([v['id'] for v in self.page(limit='50', q='%_')['videos']], ['000'])
 
+    def test_title_only_tags_are_searchable(self):
+        self.conn.execute("INSERT INTO video_summaries(video_id,status,tags) VALUES (?,?,?)",
+                          ('000', 'classified', json.dumps(['LoRA'])))
+        self.assertEqual([v['id'] for v in self.page(q='lora')['videos']], ['000'])
+        self.assertFalse(self.page(q='lora')['videos'][0]['has_summary'])
+
     def test_search_matches_suggested_tags(self):
         self.conn.execute("INSERT INTO video_summaries (video_id, status, tags) VALUES (?, ?, ?)",
                           ('000', 'ready', json.dumps(['LoRA'])))

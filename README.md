@@ -650,19 +650,12 @@ include starred videos you've already watched and rated.
 
 Choose **Unfollow channel** or **Unsubscribe channel** in the rating dialog,
 then confirm. The task runs on the server while you browse. MyFollows
-removes the channel and its videos locally after the platform attempt and
-reports whether the platform change was confirmed.
-
-**We don't store a stable per-creator profile ID.** Douyin's follow
-sidebar (`_scrape_creators`) and YouTube's subscriptions feed
-(`_scrape_subscriptions`) both only ever capture a display name — no
-href/user-id/channel-id — so there's no stored link to jump straight to a
-creator's profile. Both `_unfollow_douyin_creator` (douyin.py) and
-`unsubscribe` (youtube.py) work around this by resolving the creator fresh
-from the specific video you're watching: Douyin visits the video's own
-page and reads `author.sec_uid` out of the intercepted `aweme/detail`
-response (same technique as `_refetch_play_url`); YouTube opens the
-video's watch page and follows its channel link.
+reports whether the platform change was confirmed. Local removal blocks videos
+with the same Douyin sec_uid or YouTube channel ID, even if the platform
+attempt fails. Without a verified ID, only the selected video is removed.
+Sync fills in IDs for older videos when available. The creator directory and
+Unlist still group by display name, so a listing can remain after removal.
+Existing name-based blocks are preserved.
 
 **Both are UNVERIFIED against a live logged-in session as of 2026-07-29** —
 written from typical/documented DOM patterns, not confirmed against

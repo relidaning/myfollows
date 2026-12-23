@@ -2381,7 +2381,7 @@ playerWatchLaterToggle.addEventListener('click', () => {
 });
 
 function creatorRemovalKey(video) {
-  return JSON.stringify([video.platform, video.user]);
+  return JSON.stringify([video.platform, video.creator_id, video.creator_id ? null : video.id]);
 }
 
 function updatePlayerUnfollowButton(video) {
@@ -2415,7 +2415,7 @@ playerUnfollowBtn.addEventListener('click', () => {
   document.getElementById('playerUnfollowTitle').textContent =
     youtube ? `Unsubscribe from ${channel}?` : `Unfollow ${channel}?`;
   document.getElementById('playerUnfollowDetails').textContent =
-    `MyFollows will try to ${youtube ? 'unsubscribe on YouTube' : 'unfollow on Douyin'}. The channel and its videos will be removed from MyFollows even if the platform change fails.`;
+    `MyFollows will try to ${youtube ? 'unsubscribe on YouTube' : 'unfollow on Douyin'}. ${v.creator_id ? 'Videos with this channel ID' : 'Only this video (channel ID unavailable)'} will be removed locally even if the platform change fails.`;
   playerUnfollowConfirm.textContent = youtube ? 'Unsubscribe' : 'Unfollow';
   playerUnfollowDialog.showModal();
 });
@@ -2459,7 +2459,7 @@ playerUnfollowDialog.querySelector('form').addEventListener('submit', async even
     loadCreators();
     showCreatorRemovalNotice(result.live_unfollowed
       ? `${youtube ? 'Unsubscribed from' : 'Unfollowed'} ${channel}.`
-      : `Removed ${channel} from MyFollows. The change on ${platform} could not be confirmed.`);
+      : `Removed ${result.videos_deleted} video(s) locally. The change on ${platform} could not be confirmed.`);
   } catch {
     showCreatorRemovalNotice(`Could not confirm the removal of ${channel}. Check ${platform} before trying again.`);
   } finally {

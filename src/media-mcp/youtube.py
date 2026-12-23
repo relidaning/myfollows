@@ -333,6 +333,16 @@ async def _scrape_subscriptions(page, max_videos: int) -> list[dict]:
         channel_el = card.locator("a[href^='/@'], ytd-channel-name #text, ytd-channel-name a").first
         channel = (await channel_el.inner_text()).strip() if await channel_el.count() else ""
 
+        # Handles can change owners. Only use immutable channel IDs for deletion.
+        channel_id = await card.evaluate("""card => {
+            const link = card.querySelector("ytd-channel-name a[href^='/channel/UC'], .yt-content-metadata-view-model__metadata-row a[href^='/channel/UC']");
+            const data = card.data || card.querySelector('ytd-video-renderer')?.data;
+            return link?.pathname.split('/')[2] ||
+                data?.ownerText?.runs?.[0]?.navigationEndpoint?.browseEndpoint?.browseId || null;
+        }""")
+        if not isinstance(channel_id, str) or not re.fullmatch(r"UC[\w-]{22}", channel_id):
+            channel_id = None
+
         # New layout splits metadata into two rows (channel, then
         # views + relative time); old layout has one flat `#metadata-line`.
         # Either way the relative-time text is the last span of the last row.
@@ -350,6 +360,7 @@ async def _scrape_subscriptions(page, max_videos: int) -> list[dict]:
             "url": f"https://www.youtube.com/watch?v={video_id}",
             "title": title,
             "user": channel,
+            "creator_id": channel_id,
             "published_at": _parse_relative_time(published_text),
             "content": published_text,
             # Built from video_id via YouTube's own stable thumbnail CDN

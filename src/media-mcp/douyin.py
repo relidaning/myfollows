@@ -283,6 +283,7 @@ def _parse_feed_response(body: dict, out: dict) -> None:
             "id": aweme_id,
             "url": share_url or f"https://www.douyin.com/video/{aweme_id}",
             "title": desc,
+            "creator_id": (aweme.get("author") or {}).get("sec_uid"),
             "user": ((aweme.get("author") or {}).get("nickname") or "").strip(),
             "published_at": (
                 time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(create_time))
