@@ -11,3 +11,6 @@
 !src/media-mcp/
 !src/media-mcp/*.py
 !src/media-mcp/requirements.txt
+
+!src/web/assets/
+!src/web/assets/*

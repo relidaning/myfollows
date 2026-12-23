@@ -4,7 +4,10 @@ import os
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+import sys
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src/web'))
+import ui
 
 
 def main():
@@ -33,7 +36,7 @@ def main():
 
         def serve(route):
             if route.request.url == "http://myfollows.test/":
-                route.fulfill(content_type="text/html", body=(ROOT / "src/web/ui.html").read_text())
+                route.fulfill(content_type="text/html", body=ui.document()[0])
             else:
                 route.fulfill(content_type="application/json", body=json.dumps({
                     "videos": [], "creators": [], "logged_in": True, "label_categories": ["frontend"],

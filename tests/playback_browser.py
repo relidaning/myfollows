@@ -5,7 +5,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 from playwright.sync_api import sync_playwright
 
+import sys
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'src/web'))
+import ui
 
 
 def check_desktop_settings(page):
@@ -242,7 +245,7 @@ def main():
 
         def serve(route):
             if route.request.url == "http://myfollows.test/":
-                route.fulfill(content_type="text/html", body=(ROOT / "src/web/ui.html").read_text())
+                route.fulfill(content_type="text/html", body=ui.document()[0])
             elif route.request.url == "http://myfollows.test/pwa/icon-192.png":
                 route.fulfill(path=ROOT / "src/web/pwa/icon-192.png")
             elif route.request.url.startswith("https://www.youtube.com/embed/"):

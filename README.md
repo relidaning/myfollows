@@ -57,8 +57,10 @@ YouTube or browser video controls. You can use the full YouTube embed,
 including its timeline, buttons, and menus. Swipe or scroll outside the embed
 to navigate the feed.
 
-UI styling and responsive breakpoints live in `src/web/ui.html`; no frontend
-build step or new dependency is required. Rebuild the image to serve changes.
+UI markup lives in `src/web/ui.html`. The styles and browser scripts live in
+`src/web/assets/`. The server assembles them in the order defined by
+`src/web/ui.py` and caches the compressed page. Rebuild the image to serve
+changes. Feed queries and pagination live in `src/web/feed.py`.
 
 The homepage fetches 50 videos initially and appends the next 50 near the
 bottom. A Load more/Retry button also supports keyboard use and failed requests.
@@ -73,7 +75,7 @@ response, and literal `q` search. Paginated responses include `has_more` and
 `next_cursor`. Ordering uses published date then video ID so equal timestamps
 and watched removals do not shift later pages. Requests without `limit` retain
 the legacy full-list contract. New sync arrivals appear on refresh. The UI batch
-size is the product constant `FEED_BATCH_SIZE` in `ui.html`.
+size is the product constant `FEED_BATCH_SIZE` in `assets/feed.js`.
 
 The creator name beneath playback links to the original video; there is no
 separate “Open on…” row. Star, watch-later and rating controls use consistent inline
@@ -518,7 +520,7 @@ Playback repeats when the video ends on either platform. Scrolling or swiping
 toward the next video opens **Rate video** if the current video is unrated.
 Text fields keep their normal keyboard behavior.
 
-Playback defaults to 1× speed (`DEFAULT_PLAYBACK_RATE` in `ui.html`) —
+Playback defaults to 1× speed (`DEFAULT_PLAYBACK_RATE` in `assets/player.js`) —
 set directly via `playerVideo.playbackRate` for Douyin's native `<video>`,
 and via a `setPlaybackRate` postMessage command once YouTube's embed iframe
 finishes loading (has to wait for `load`, not `openPlayer()`'s `src`

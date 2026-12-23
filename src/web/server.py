@@ -2,7 +2,6 @@
 import asyncio
 from contextlib import closing
 import base64
-import binascii
 import datetime
 import gzip
 import json
@@ -25,21 +24,17 @@ from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 
 import comments
-import recommendations
+import feed
+import ui
 import common
 import runtime
 import sync_state
 import summaries
-from common import _VIDEO_COLUMNS, _db
+from common import _db
 
 _log = logging.getLogger(__name__)
-UI_HTML_PATH = os.path.join(os.path.dirname(__file__), "ui.html")
 PWA_DIR = os.path.join(os.path.dirname(__file__), "pwa")
 routes = [Mount("/pwa", app=StaticFiles(directory=PWA_DIR))]
-_HAS_SUMMARY_SQL = (
-    "EXISTS (SELECT 1 FROM video_summaries AS s "
-    "WHERE s.video_id = v.id AND s.status = 'ready' AND s.summary <> '')"
-)
 
 
 def route(path, methods):
@@ -69,10 +64,6 @@ async def tool_error(request, exc):
     return JSONResponse({"error": str(exc)}, status_code=502)
 
 
-# (mtime_ns, raw bytes, gzipped bytes) of ui.html — see ui_index.
-_ui_cache: Optional[tuple[int, bytes, bytes]] = None
-
-
 @route("/service-worker.js", methods=["GET"])
 async def service_worker(request: Request) -> Response:
     return FileResponse(os.path.join(PWA_DIR, "service-worker.js"),
@@ -80,23 +71,11 @@ async def service_worker(request: Request) -> Response:
 
 
 @route("/", methods=["GET"])
-async def ui_index(request: Request) -> Response:
-    # No cache headers were being sent at all, which let some browsers serve
-    # a stale copy of ui.html across edits during active development —
-    # confirmed 2026-07-28 (user kept seeing old player sizing after fixes
-    # that tested correctly server-side). Force a fresh fetch every time.
-    # no-store also means the whole page (~85 KB) is downloaded on every
-    # open, so gzip it — compressed once per version of the file, not per
-    # request.
-    global _ui_cache
-    mtime = os.stat(UI_HTML_PATH).st_mtime_ns
-    if _ui_cache is None or _ui_cache[0] != mtime:
-        raw = open(UI_HTML_PATH, "rb").read()
-        _ui_cache = (mtime, raw, gzip.compress(raw, compresslevel=9))
+def ui_index(request: Request) -> Response:
+    body, compressed = ui.document()
     headers = {"Cache-Control": "no-store, must-revalidate", "Vary": "Accept-Encoding"}
-    body = _ui_cache[1]
     if "gzip" in request.headers.get("accept-encoding", "").lower():
-        body = _ui_cache[2]
+        body = compressed
         headers["Content-Encoding"] = "gzip"
     return Response(body, media_type="text/html; charset=utf-8", headers=headers)
 
@@ -216,140 +195,11 @@ async def api_videos(request: Request) -> Response:
 
 
 def _list_videos(request, recommended=False):
-    page_limit = request.query_params.get('limit')
-    cursor = request.query_params.get('cursor')
-    search = request.query_params.get('q', '').strip().casefold()
-    position = None
     try:
-        if page_limit is not None:
-            page_limit = int(page_limit)
-            if not 1 <= page_limit <= 200:
-                raise ValueError()
-        if cursor:
-            if recommended or page_limit is None or len(cursor) > 2048:
-                raise ValueError()
-            position = json.loads(base64.urlsafe_b64decode(cursor + '=' * (-len(cursor) % 4)))
-            if not isinstance(position, list) or len(position) != 2 or not all(isinstance(v, str) for v in position):
-                raise ValueError()
-    except (ValueError, TypeError, binascii.Error, UnicodeDecodeError):
-        return JSONResponse({'error': 'Invalid pagination: limit must be 1–200 and cursor must come from the previous page.'}, status_code=400)
-    watched_param = request.query_params.get("watched")
-    user_param = request.query_params.get("user")
-    platform_param = request.query_params.get("platform")
-    label_param = request.query_params.get("label")
-    starred_param = request.query_params.get("starred")
-    watch_later_param = request.query_params.get("watch_later")
-    show_unlisted = request.query_params.get("show_unlisted") == "true"
-
-    # LEFT JOIN creators to know whether this video's creator is unlisted —
-    # unlisted is a creator-level flag (see /api/creators/unlist), not a
-    # videos column, so it isn't in _VIDEO_COLUMNS.
-    query = (
-        f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, "
-        f"COALESCE(cr.unlisted, 0), {_HAS_SUMMARY_SQL} "
-        "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user"
-    )
-    conditions = ["v.playback_skipped = 0"]
-    params: list = []
-    if watched_param is not None:
-        conditions.append("v.watched = ?")
-        params.append(1 if watched_param == "true" else 0)
-    if request.query_params.get("needs_review") == "true":
-        conditions.append("(v.watched = 0 OR v.interest_score IS NULL)")
-    if not show_unlisted:
-        conditions.append("COALESCE(cr.unlisted, 0) = 0")
-    if user_param:
-        conditions.append("v.user = ?")
-        params.append(user_param)
-    if platform_param:
-        conditions.append("v.platform = ?")
-        params.append(platform_param)
-    if starred_param == "true":
-        conditions.append("v.starred = 1")
-    if watch_later_param == "true":
-        conditions.append("v.watch_later = 1")
-    if request.query_params.get("has_summary") == "true":
-        conditions.append(_HAS_SUMMARY_SQL)
-    if label_param:
-        # labels is a comma-joined string (e.g. "ai_tech,programming") — match
-        # label_param as one of the comma-separated entries, not a substring
-        # of a different label name.
-        conditions.append("instr(',' || v.labels || ',', ?) > 0")
-        params.append(f",{label_param},")
-    ai_label = request.query_params.get('ai_label', '').strip().casefold()
-    if ai_label:
-        conditions.append("""EXISTS (
-            SELECT 1 FROM active_summary_tags AS s, json_each(s.tags) AS tag
-            WHERE s.video_id = v.id AND s.status IN ('ready','classified') AND CASEFOLD(tag.value) = ?
-        )""")
-        params.append(ai_label)
-    if search:
-        conditions.append("""(INSTR(CASEFOLD(v.title), ?) > 0
-            OR INSTR(CASEFOLD(v.user), ?) > 0
-            OR EXISTS (
-                SELECT 1 FROM active_summary_tags AS s, json_each(s.tags) AS tag
-                WHERE s.video_id = v.id AND s.status IN ('ready','classified')
-                  AND INSTR(CASEFOLD(tag.value), ?) > 0
-            ))""")
-        params.extend([search, search, search])
-    if recommended:
-        conditions.extend(["v.interest_score IS NULL", "v.watched = 0"])
-    if position:
-        conditions.append("(COALESCE(v.published_at, ''), v.id) < (?, ?)")
-        params.extend(position)
-    if conditions:
-        query += " WHERE " + " AND ".join(conditions)
-    conn = _db()
-    conn.create_function('CASEFOLD', 1, lambda value: (value or '').casefold(), deterministic=True)
-    reasons = {}
-    if recommended:
-        started = time.monotonic()
-        page_limit = page_limit or 50
-        try:
-            conn.execute("BEGIN")
-            reasons = dict(recommendations.select_picks(conn, query, params, page_limit))
-            placeholders = ','.join('?' for _ in reasons)
-            by_id = {row[0]: row for row in conn.execute(
-                query + f" AND v.id IN ({placeholders})", [*params, *reasons])}
-            rows = [by_id[vid] for vid in reasons]
-        except Exception:
-            conn.close()
-            raise
-        _log.info("For You picks=%d elapsed_ms=%.1f", len(rows), (time.monotonic()-started)*1000)
-    else:
-        query += " ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC"
-        if page_limit is not None:
-            query += ' LIMIT ?'
-            params.append(page_limit + 1)
-        rows = conn.execute(query, params).fetchall()
-    has_more = page_limit is not None and len(rows) > page_limit
-    if page_limit is not None:
-        rows = rows[:page_limit]
-    metadata = {}
-    if not position or request.query_params.get("metadata") != "false":
-        metadata["users"] = [row[0] for row in conn.execute("SELECT DISTINCT user FROM videos ORDER BY user")]
-        groups = conn.execute("SELECT DISTINCT labels FROM videos WHERE labels IS NOT NULL AND labels != ''")
-        metadata["label_categories"] = sorted({tag for group, in groups for tag in group.split(",") if tag})
-    conn.close()
-
-    videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted", "has_summary"], row)) for row in rows]
-    for v in videos:
-        if recommended:
-            v["reason"] = reasons[v["id"]]
-        v["watched"] = bool(v["watched"])
-        v["starred"] = bool(v["starred"])
-        v["watch_later"] = bool(v["watch_later"])
-        v["unlisted"] = bool(v["unlisted"])
-        v["has_summary"] = bool(v["has_summary"])
-        v["labels"] = v["labels"].split(",") if v["labels"] else []
-
-    payload = {"videos": videos, **metadata}
-    if page_limit is not None:
-        next_cursor = None
-        if has_more and videos:
-            last = videos[-1]
-            next_cursor = base64.urlsafe_b64encode(json.dumps([last['published_at'] or '', last['id']]).encode()).decode().rstrip('=')
-        payload.update(has_more=has_more, next_cursor=next_cursor)
+        with closing(_db()) as conn:
+            payload = feed.list_videos(conn, request.query_params, recommended)
+    except feed.InvalidPagination as exc:
+        return JSONResponse({"error": str(exc)}, status_code=400)
     return _json_gz(request, payload)
 
 

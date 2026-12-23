@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
-const html = fs.readFileSync(path.join(__dirname, '../src/web/ui.html'), 'utf8');
+const html = ['ui.html', 'assets/player.js', 'assets/creators.js'].map(name => fs.readFileSync(path.join(__dirname, '../src/web', name), 'utf8')).join('\n');
 const source = html.slice(html.indexOf('function resetDouyinPlayback('), html.indexOf("playerVideo.addEventListener('error'"));
 function element() {
   const classes = new Set();

@@ -1,14 +1,12 @@
 """Exercise the real list route against an isolated synthetic SQLite database."""
 import ast
 import asyncio
-import base64
-import binascii
+from contextlib import closing
 import json
 from pathlib import Path
 import sqlite3
 from types import SimpleNamespace
 import unittest
-import logging
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -16,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 sys.path.insert(0, str(ROOT / 'src/web'))
 import recommendations
+import feed
 
 
 class TestConnection(sqlite3.Connection):
@@ -65,17 +64,14 @@ class FeedPaginationTests(unittest.TestCase):
         self.conn.execute("CREATE TABLE video_interactions(video_id,event_type,value,feed_type,position,recommendation_version)")
         self.conn.execute("CREATE VIEW recommendation_feedback AS SELECT id video_id, platform, user creator, interest_score, '[]' tags FROM videos WHERE interest_score IS NOT NULL AND playback_skipped=0")
         tree = ast.parse((ROOT / 'src/web/server.py').read_text())
-        summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
-                           and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
         routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
                   and n.name in {'_set_ai_tag', '_skip_video', '_record_events', '_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_ai_tag', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
-        scope = dict(asyncio=asyncio, recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
-                     _VIDEO_COLUMNS=self.columns,
+        scope = dict(asyncio=asyncio, feed=feed, closing=closing, Request=object, Response=object, json=json,
                      _db=lambda: self.conn, _json_gz=lambda request, payload: payload,
                      JSONResponse=lambda payload, status_code=200: SimpleNamespace(payload=payload, status_code=status_code))
-        exec(compile(ast.Module(body=[summary_sql, *routes], type_ignores=[]), '<feed-test>', 'exec'), scope)
+        exec(compile(ast.Module(body=routes, type_ignores=[]), '<feed-test>', 'exec'), scope)
         self.scope = scope
         self.route = scope['api_videos']
         self.recommended_route = scope['api_recommended']
