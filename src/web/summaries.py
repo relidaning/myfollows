@@ -1,5 +1,7 @@
 """Summarize new and historical feed items with a single local Ollama worker."""
 import asyncio
+import copy
+import os
 import base64
 from datetime import datetime
 from contextlib import closing, contextmanager
@@ -77,8 +79,8 @@ def next_backfill():
         conn.execute("BEGIN IMMEDIATE")
         row = conn.execute("""
             SELECT v.id, v.platform
-            FROM videos v LEFT JOIN video_summaries s ON s.video_id = v.id
-            WHERE s.video_id IS NULL OR s.status = 'backfill'
+            FROM video_summaries s JOIN videos v ON v.id = s.video_id
+            WHERE s.status = 'backfill'
                OR (s.status IN ('failed','unavailable') AND s.attempts < ? AND s.retry_at <= ?)
             ORDER BY CASE WHEN v.platform='youtube' AND v.interest_score IS NOT NULL THEN 0
                           WHEN v.watched=0 THEN 1 ELSE 2 END,
@@ -315,16 +317,50 @@ def run_worker(call_tool):
 def _history(now):
     """The current UTC hour plus 23 previous hours, including pre-upgrade logs."""
     first = now // 3600 * 3600 - 23 * 3600
+    with _history_lock:
+        return _read_history(first, now)
+
+
+_history_lock = threading.Lock()
+_history_cache = {}
+
+
+def _read_history(first, now):
+    # Daily files are append-only. Rebuild on hour rollover, replacement
+    # or truncation. Never consume a partial line from a concurrent writer.
+    paths = [runtime.LOG_DIR / (day + '.log') for day in sorted({
+        time.strftime('%Y-%m-%d', time.gmtime(t)) for t in (first, now)})]
+    cache = _history_cache
+    offsets = cache.get("offsets", {})
+    try:
+        for path, (inode, offset) in offsets.items():
+            stat = path.stat()
+            if stat.st_ino != inode or stat.st_size < offset:
+                cache.clear()
+                break
+    except OSError:
+        cache.clear()
+    if cache.get("first") != first or cache.get("paths") != paths:
+        cache.clear()
+    offsets = cache.setdefault("offsets", {})
     buckets = [dict(start=first + i * 3600, ready=0, classified=0, unsuccessful=0,
                     backfill=0, seconds=0, idle=dict(ready=0, classified=0, unsuccessful=0))
                for i in range(24)]
     last = None
     incomplete = False
-    for day in sorted({time.strftime('%Y-%m-%d', time.gmtime(t)) for t in (first, now)}):
-        path = runtime.LOG_DIR / (day + '.log')
+    if "buckets" in cache:
+        buckets = copy.deepcopy(cache["buckets"])
+        last = cache["last"]
+        incomplete = cache["incomplete"]
+    for path in paths:
         try:
             with path.open('rb') as stream:
+                inode = os.fstat(stream.fileno()).st_ino
+                stream.seek(offsets.get(path, (inode, 0))[1])
                 for line in stream:
+                    if not line.endswith(b'\n'):
+                        break
+                    offsets[path] = (inode, stream.tell())
                     if b'summary_operation ' not in line:
                         continue
                     try:
@@ -347,6 +383,8 @@ def _history(now):
                         incomplete = True
         except OSError:
             incomplete = True
+    cache.update(first=first, paths=paths, buckets=copy.deepcopy(buckets),
+                 last=last, incomplete=incomplete)
     return buckets, last, incomplete
 
 

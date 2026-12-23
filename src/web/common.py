@@ -246,6 +246,13 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE INDEX IF NOT EXISTS video_summary_queue ON video_summaries(status, retry_at)
     """)
+    # The insert trigger covers new videos. Seed legacy rows once at startup
+    # so idle polling can start from the indexed queue.
+    conn.execute("""
+        INSERT INTO video_summaries(video_id, status)
+        SELECT id, 'backfill' FROM videos v
+        WHERE NOT EXISTS (SELECT 1 FROM video_summaries s WHERE s.video_id=v.id)
+    """)
     _ensure_tag_preferences(conn)
     video_cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
     if "creator_id" not in video_cols:

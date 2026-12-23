@@ -38,3 +38,21 @@ class RouteTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([r.status_code for r in responses], [200, 200, 404])
         self.assertEqual(len(calls), 3)
         self.assertNotIn(main, calls)
+
+    def test_summary_log_append_and_rotation(self):
+        import json
+        logs = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.object(server.runtime, "LOG_DIR", logs))
+        path = logs / "2026-01-01.log"
+        line = json.dumps(dict(timestamp="2026-01-01T23:00:00+00:00", event="summary_operation " +
+                               json.dumps(dict(status="ready", duration_seconds=1)))) + "\n"
+        def count():
+            return server.summaries._history(1767308400)[0][-1]["ready"]
+        path.write_text(line + line[:5])
+        self.assertEqual(count(), 1)
+        with path.open("a") as stream:
+            stream.write(line[5:])
+        self.assertEqual(count(), 2)
+        self.assertEqual(count(), 2)
+        path.write_text(line)
+        self.assertEqual(count(), 1)

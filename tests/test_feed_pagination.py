@@ -32,6 +32,14 @@ class RatingTests(unittest.TestCase):
         self.assertEqual(picks[2][1], "Explore")
 
 
+    def test_discovery_and_repeated_creators(self):
+        history = [('youtube', 'A', '', '', None, None, 5)]
+        videos = [(i, 'youtube', 'A' if i < 30 else 'B', '', '', None, None) for i in range(40)]
+        picks = recommendations.rank(history, videos, 40)
+        self.assertEqual(len(set(vid for vid, _ in picks)), 40)
+        self.assertTrue(all(picks[i][1] == 'Explore' for i in (9, 19, 29, 39)))
+
+
 class FeedPaginationTests(unittest.TestCase):
     def setUp(self):
         tree = ast.parse((ROOT / 'src/web/common.py').read_text())
@@ -114,6 +122,14 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertFalse(second['has_more'])
         combined = self.page(limit='1', has_summary='true', platform='douyin', q='STRASSE')
         self.assertEqual([video['id'] for video in combined['videos']], ['000'])
+
+    def test_optional_cursor_metadata(self):
+        first = self.page(limit='1', metadata='false')
+        self.assertIn('users', first)
+        second = self.page(limit='1', cursor=first['next_cursor'], metadata='false')
+        self.assertNotIn('label_categories', second)
+        self.assertNotIn('users', second)
+        self.assertIn('users', self.page(limit='1', cursor=first['next_cursor']))
 
     def test_picks(self):
         def picks(**params):

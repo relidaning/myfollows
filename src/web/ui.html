@@ -2938,7 +2938,10 @@ async function loadMoreVideos() {
   if (!feedHasMore) return false;
   const generation = feedGeneration;
   const params = new URLSearchParams(feedParams);
-  if (feedCursor) params.set('cursor', feedCursor);
+  if (feedCursor) {
+    params.set('cursor', feedCursor);
+    params.set('metadata', 'false');
+  }
   const controller = feedController = new AbortController();
   feedLoading = true;
   feedError = false;

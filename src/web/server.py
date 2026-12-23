@@ -325,12 +325,11 @@ def _list_videos(request, recommended=False):
     has_more = page_limit is not None and len(rows) > page_limit
     if page_limit is not None:
         rows = rows[:page_limit]
-    users = [r[0] for r in conn.execute("SELECT DISTINCT user FROM videos ORDER BY user").fetchall()]
-    label_groups = [
-        r[0] for r in conn.execute(
-            "SELECT DISTINCT labels FROM videos WHERE labels IS NOT NULL AND labels != ''"
-        ).fetchall()
-    ]
+    metadata = {}
+    if not position or request.query_params.get("metadata") != "false":
+        metadata["users"] = [row[0] for row in conn.execute("SELECT DISTINCT user FROM videos ORDER BY user")]
+        groups = conn.execute("SELECT DISTINCT labels FROM videos WHERE labels IS NOT NULL AND labels != ''")
+        metadata["label_categories"] = sorted({tag for group, in groups for tag in group.split(",") if tag})
     conn.close()
 
     videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted", "has_summary"], row)) for row in rows]
@@ -344,8 +343,7 @@ def _list_videos(request, recommended=False):
         v["has_summary"] = bool(v["has_summary"])
         v["labels"] = v["labels"].split(",") if v["labels"] else []
 
-    label_categories = sorted({label for group in label_groups for label in group.split(",") if label})
-    payload = {"videos": videos, "users": users, "label_categories": label_categories}
+    payload = {"videos": videos, **metadata}
     if page_limit is not None:
         next_cursor = None
         if has_more and videos:

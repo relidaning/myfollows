@@ -1,5 +1,7 @@
 """Local single-user ranking. Inputs are newest first, including for ties."""
 from collections import Counter
+from functools import lru_cache
+import heapq
 import json
 import re
 
@@ -7,6 +9,7 @@ WEIGHT = {1: -1, 2: -.5, 3: 0, 4: .5, 5: 1}
 WORDS = re.compile(r'[a-z0-9]{3,}|[\u3400-\u9fff]+')
 
 
+@lru_cache(maxsize=4096)
 def features(title, labels, tags):
     terms = set()
     for word in WORDS.findall((title or '').casefold()[:400]):
@@ -16,7 +19,7 @@ def features(title, labels, tags):
             terms.update(word[i:i+2] for i in range(len(word)-1))
     categories = set(filter(None, (labels or '').split(',')))
     topics = {tag.casefold() for tag in json.loads(tags or '[]') if isinstance(tag, str)}
-    return terms, categories, topics
+    return frozenset(terms), frozenset(categories), frozenset(topics)
 
 
 def tag_confidence(source):
@@ -52,16 +55,42 @@ def rank(history, candidates, limit):
         pool.append((score, vid, author, reason))
 
     # Penalize repeated creators and reserve every tenth slot for discovery.
+    # All videos from one creator share a penalty. Compete only the best
+    # remaining video per creator, breaking ties by newest-first position.
+    groups = {}
+    for index, (score, _, author, _) in enumerate(pool):
+        groups.setdefault(author, []).append((-score, index))
+    for group in groups.values():
+        heapq.heapify(group)
+    heap = [(*group[0], 0) for group in groups.values()]
+    heapq.heapify(heap)
     seen = Counter()
+    selected = set()
     picks = []
-    while pool and len(picks) < limit:
+    discovery = first_remaining = 0
+    while len(picks) < min(limit, len(pool)):
         explore = len(picks) % 10 == 9
         if explore:
-            index = next((i for i, item in enumerate(pool) if not seen[item[2]]), 0)
+            while discovery < len(pool) and seen[pool[discovery][2]]:
+                discovery += 1
+            while first_remaining in selected:
+                first_remaining += 1
+            index = discovery if discovery < len(pool) else first_remaining
         else:
-            index = max(range(len(pool)), key=lambda i: pool[i][0] - .09 * seen[pool[i][2]])
-        _, vid, author, reason = pool.pop(index)
+            _, index, applied = heapq.heappop(heap)
+            if applied != seen[pool[index][2]]:
+                continue
+        _, vid, author, reason = pool[index]
+        selected.add(index)
         seen[author] += 1
+        group = groups[author]
+        # Discovery can select a video below the head. Its old heap entry
+        # must be invalidated even when the head itself did not change.
+        while group and group[0][1] in selected:
+            heapq.heappop(group)
+        if group:
+            negative_score, head = group[0]
+            heapq.heappush(heap, (negative_score + .09 * seen[author], head, seen[author]))
         picks.append((vid, 'Explore' if explore else reason))
     return picks
 
@@ -73,10 +102,16 @@ def select_picks(conn, query, params, limit):
         LEFT JOIN active_summary_tags s ON s.video_id=f.video_id AND s.status IN ('ready','classified')
         WHERE f.interest_score BETWEEN 1 AND 5
     """).fetchall()
+    if not history:
+        latest = conn.execute(f"""
+            SELECT id FROM ({query})
+            ORDER BY COALESCE(published_at, '') DESC, id DESC LIMIT ?
+        """, [*params, limit])
+        return [(vid, 'Latest') for vid, in latest]
     candidates = conn.execute(f"""
         SELECT c.id, c.platform, c.user, c.title, c.labels, s.tags, s.source
         FROM ({query}) c LEFT JOIN active_summary_tags s
         ON s.video_id = c.id AND s.status IN ('ready','classified')
         ORDER BY COALESCE(c.published_at, '') DESC, c.id DESC
-    """, params).fetchall()
+    """, params)
     return rank(history, candidates, limit)
