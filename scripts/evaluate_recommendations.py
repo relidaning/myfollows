@@ -38,7 +38,7 @@ if __name__ == '__main__':
         evaluate(db.execute("""
             SELECT v.id, v.platform, v.user, v.title, v.labels, s.tags, s.source, f.interest_score
             FROM videos v JOIN recommendation_feedback f ON f.video_id = v.id
-            LEFT JOIN video_summaries s ON s.video_id=v.id AND s.status IN ('ready','classified')
+            LEFT JOIN active_summary_tags s ON s.video_id=v.id AND s.status IN ('ready','classified')
             WHERE f.interest_score BETWEEN 1 AND 5
             ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC
         """).fetchall())

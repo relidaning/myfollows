@@ -90,8 +90,16 @@ def main():
         assert toggle.get_attribute("aria-expanded") == "false"
         page.keyboard.press("ArrowDown")
         page.locator("#playerRatingTags").get_by_text("machine learning").wait_for()
-        assert page.locator("#playerRatingTags button, #labelAddBtn, #recommendedBtn").count() == 0
         page.wait_for_function("document.activeElement?.dataset.score === '1'")
+        badge = page.locator("#playerRatingTags").get_by_role("button", name="machine learning")
+        badge.tap()
+        page.wait_for_selector('#playerRatingTags button[aria-pressed="false"]')
+        assert writes[-1][1] == {"tag": "machine learning", "enabled": False}
+        assert tags.get_by_role("button", name="machine learning").count() == 0
+        badge.press("Enter")
+        page.wait_for_function("""!document.querySelector('#playerRatingTags button[aria-pressed="false"]')""")
+        assert writes[-1][1] == {"tag": "machine learning", "enabled": True}
+        assert page.evaluate("currentVideo.id") == "first"
         page.keyboard.press("3")
         assert page.locator("#playerScoreDescription").inner_text() == "Fine"
         for score, label in enumerate(["Bad", "Not interested", "Fine", "Great", "Excellent"], 1):

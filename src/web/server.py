@@ -278,7 +278,7 @@ def _list_videos(request, recommended=False):
     ai_label = request.query_params.get('ai_label', '').strip().casefold()
     if ai_label:
         conditions.append("""EXISTS (
-            SELECT 1 FROM video_summaries AS s, json_each(s.tags) AS tag
+            SELECT 1 FROM active_summary_tags AS s, json_each(s.tags) AS tag
             WHERE s.video_id = v.id AND s.status IN ('ready','classified') AND CASEFOLD(tag.value) = ?
         )""")
         params.append(ai_label)
@@ -286,7 +286,7 @@ def _list_videos(request, recommended=False):
         conditions.append("""(INSTR(CASEFOLD(v.title), ?) > 0
             OR INSTR(CASEFOLD(v.user), ?) > 0
             OR EXISTS (
-                SELECT 1 FROM video_summaries AS s, json_each(s.tags) AS tag
+                SELECT 1 FROM active_summary_tags AS s, json_each(s.tags) AS tag
                 WHERE s.video_id = v.id AND s.status = 'ready'
                   AND INSTR(CASEFOLD(tag.value), ?) > 0
             ))""")
@@ -498,6 +498,35 @@ async def api_set_score(request: Request) -> Response:
             return JSONResponse({"error": "Expected a list of individual tags."}, status_code=400)
         labels = ",".join(dict.fromkeys(t.strip() for t in items if t.strip()))
     return _save_feedback(video_id, "interest_score", score, event, body.get("exposure"), labels)
+
+
+@route("/api/videos/{video_id}/ai-tag", methods=["POST"])
+async def api_ai_tag(request: Request) -> Response:
+    video_id = request.path_params["video_id"]
+    body = await request.json()
+    tag, enabled = body.get("tag"), body.get("enabled")
+    if not isinstance(tag, str) or not isinstance(enabled, bool):
+        return JSONResponse({"error": "Expected tag and enabled."}, status_code=400)
+    conn = _db()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("""
+                SELECT tags, disabled_tags FROM video_summaries
+                WHERE video_id = ? AND status IN ('ready', 'classified')
+            """, (video_id,)).fetchone()
+            if not row or tag not in json.loads(row[0] or "[]"):
+                return JSONResponse({"error": "Unknown AI tag."}, status_code=404)
+            disabled = set(json.loads(row[1]))
+            if enabled:
+                disabled.discard(tag)
+            else:
+                disabled.add(tag)
+            conn.execute("UPDATE video_summaries SET disabled_tags = ? WHERE video_id = ?",
+                         (json.dumps(sorted(disabled)), video_id))
+    finally:
+        conn.close()
+    return JSONResponse({"ok": True})
 
 
 @route("/api/videos/{video_id}/labels", methods=["POST"])

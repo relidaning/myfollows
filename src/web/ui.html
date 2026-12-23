@@ -283,11 +283,14 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
   .date { font-size: 10.5px; color: #5f5d64; white-space: nowrap; }
 
   .ai-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .ai-tags:empty { display: none; }
+  .ai-tags [hidden], .ai-tags[hidden], .ai-tags:empty { display: none; }
   .ai-tag {
     padding: 3px 8px; border: 1px solid var(--line); border-radius: 12px;
     color: var(--text); font-size: 12px;
   }
+  #playerRatingTags button { min-height: 40px; max-width: 100%; overflow-wrap: anywhere; }
+  #playerRatingTags [aria-pressed="false"] { text-decoration: line-through; color: var(--text-dim); }
+  #playerRatingTags p { width: 100%; }
   button.ai-tag:hover { border-color: var(--cyan); }
 
   .score-stars { display: flex; gap: 2px; }
@@ -1420,6 +1423,7 @@ let playerVideos = [];
 async function loadPlayerSummary(videoId, generation) {
   showPlayerAiPanel(false);
   playerAiControls.hidden = true;
+  playerSummaryTags.hidden = false;
   playerSummaryTags.replaceChildren();
   playerRatingTags.replaceChildren();
   try {
@@ -1460,7 +1464,11 @@ async function loadPlayerSummary(videoId, generation) {
     source.hidden = !(result.summary && result.source);
     source.textContent = source.hidden ? '' : `Based on ${result.source}`;
     if (['ready','classified'].includes(result.status) && result.tags?.length) {
-      playerRatingTags.append('AI tags');
+      const help = document.createElement('p');
+      help.className = 'rating-key-help';
+      const instructions = 'AI tags · Tap to disable or restore for this video. Changes save immediately.';
+      help.textContent = instructions;
+      playerRatingTags.append(help);
       for (const tag of result.tags) {
         const button = document.createElement('button');
         button.type = 'button';
@@ -1469,9 +1477,36 @@ async function loadPlayerSummary(videoId, generation) {
         button.addEventListener('click', () => filterByAiLabel(tag));
         playerSummaryTags.appendChild(button);
 
-        const badge = document.createElement('span');
+        const badge = document.createElement('button');
+        badge.type = 'button';
         badge.className = 'ai-tag';
         badge.textContent = tag;
+        function setEnabled(enabled) {
+          badge.setAttribute('aria-pressed', String(enabled));
+          button.hidden = !enabled;
+          playerSummaryTags.hidden = !playerSummaryTags.querySelector('button:not([hidden])');
+        }
+        setEnabled(!result.disabled_tags?.includes(tag));
+        badge.addEventListener('click', async () => {
+          if (badge.disabled) return;
+          const enabled = badge.getAttribute('aria-pressed') !== 'true';
+          badge.disabled = true;
+          try {
+            const saved = await fetch(`/api/videos/${encodeURIComponent(videoId)}/ai-tag`, {
+              method: 'POST', headers: {'Content-Type': 'application/json'},
+              body: JSON.stringify({tag, enabled}),
+            });
+            if (!saved.ok) throw new Error();
+            if (playerRatingTags.contains(badge)) {
+              setEnabled(enabled);
+              help.textContent = instructions;
+            }
+          } catch {
+            help.textContent = 'Could not save this tag. Tap it to retry.';
+          } finally {
+            badge.disabled = false;
+          }
+        });
         playerRatingTags.appendChild(badge);
       }
     }
@@ -2191,6 +2226,7 @@ document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
     closePlayer(); closeSidebar(); closeTools(); return;
   }
   if (playerAiPanel.contains(e.target)) return;
+  if (playerRatingTags.contains(e.target) && [' ', 'Enter'].includes(e.key)) return;
 
   const activeElement = document.activeElement;
   if (activeElement &&

@@ -43,6 +43,10 @@ class FeedPaginationTests(unittest.TestCase):
         self.conn.execute('CREATE TABLE videos (' + ','.join(definitions) +
                           ', playback_skipped INTEGER NOT NULL DEFAULT 0)')
         self.conn.execute('CREATE TABLE video_summaries (video_id TEXT PRIMARY KEY, status TEXT, tags TEXT, summary TEXT, source TEXT)')
+        helper = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == '_ensure_tag_preferences')
+        schema = {}
+        exec(compile(ast.Module(body=[helper], type_ignores=[]), '<schema>', 'exec'), schema)
+        schema['_ensure_tag_preferences'](self.conn)
         self.conn.execute('CREATE TABLE creators (platform TEXT, name TEXT, unlisted INTEGER)')
         for i in range(123):
             self.conn.execute('INSERT INTO videos (id, platform, title, user, published_at, watched, starred, watch_later, labels) '
@@ -56,7 +60,7 @@ class FeedPaginationTests(unittest.TestCase):
         summary_sql = next(n for n in tree.body if isinstance(n, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == '_HAS_SUMMARY_SQL' for t in n.targets))
         routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
-                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_skip_playback'}]
+                  and n.name in {'_list_videos', '_save_feedback', 'api_interactions', 'api_videos', 'api_recommended', 'api_set_labels', 'api_set_score', 'api_ai_tag', 'api_skip_playback'}]
         for route in routes:
             route.decorator_list = []
         scope = dict(recommendations=recommendations, _log=logging.getLogger(), time=__import__("time"), Request=object, Response=object, base64=base64, binascii=binascii, json=json,
@@ -184,6 +188,39 @@ class FeedPaginationTests(unittest.TestCase):
         self.assertEqual([v['id'] for v in self.page(limit='50', q='lora')['videos']], ['000'])
         self.assertEqual([v['id'] for v in self.page(limit='50', ai_label='lora')['videos']], ['000'])
         self.assertEqual(self.page(limit='50', ai_label='lor')['videos'], [])
+
+    def test_disable_and_restore_ai_tag(self):
+        self.conn.executemany("INSERT INTO video_summaries (video_id, status, tags) VALUES (?, 'ready', ?)",
+                              [(vid, json.dumps(['LoRA', 'ML'])) for vid in ('000', '001')])
+        self.conn.commit()
+
+        def toggle(enabled, tag='LoRA'):
+            async def body():
+                return dict(tag=tag, enabled=enabled)
+            request = SimpleNamespace(path_params={'video_id': '000'}, json=body)
+            return asyncio.run(self.scope['api_ai_tag'](request)).status_code
+
+        self.assertEqual(toggle(False, 'unknown'), 404)
+        self.assertEqual(toggle(False), 200)
+        self.assertEqual(toggle(False), 200)
+        for filters in [dict(q='lora'), dict(ai_label='lora')]:
+            self.assertEqual([v['id'] for v in self.page(**filters)['videos']], ['001'])
+        self.assertEqual(len(self.page(ai_label='ml')['videos']), 2)
+        self.assertEqual(toggle(True), 200)
+        self.assertEqual(len(self.page(ai_label='lora')['videos']), 2)
+
+    def test_disabled_tags_excluded_from_both_sides_of_ranking(self):
+        self.conn.execute("UPDATE videos SET interest_score=5 WHERE id='000'")
+        self.conn.executemany("INSERT INTO video_summaries(video_id,status,tags) VALUES (?, 'ready', ?)",
+                              [(vid, '["LoRA"]') for vid in ('000', '001')])
+        def reason():
+            return recommendations.select_picks(self.conn, "SELECT * FROM videos WHERE id='001'", [], 1)[0][1]
+        self.assertEqual(reason(), 'Related tags')
+        for vid in ('000', '001'):
+            self.conn.execute("UPDATE video_summaries SET disabled_tags=tags WHERE video_id=?", (vid,))
+            self.assertEqual(reason(), 'Explore')
+            self.conn.execute("UPDATE video_summaries SET disabled_tags='[]'")
+            self.assertEqual(reason(), 'Related tags')
 
     def test_filters_and_hidden_creators(self):
         params = dict(limit='50', platform='youtube', user='Alpha', label='ai_tech', starred='true', watch_later='true')

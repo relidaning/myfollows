@@ -146,6 +146,21 @@ def migrate_browser_sessions() -> list[str]:
     return [platform for platform, _, _ in pending]
 
 
+def _ensure_tag_preferences(conn):
+    if not any(row[1] == "disabled_tags" for row in conn.execute("PRAGMA table_info(video_summaries)")):
+        conn.execute("ALTER TABLE video_summaries ADD COLUMN disabled_tags TEXT NOT NULL DEFAULT '[]'")
+        conn.execute("DROP VIEW IF EXISTS recommendation_feedback")
+    conn.execute("""
+        CREATE VIEW IF NOT EXISTS active_summary_tags AS
+        SELECT video_id, status, source,
+               CASE WHEN disabled_tags = '[]' THEN tags ELSE (
+                   SELECT json_group_array(t.value) FROM json_each(s.tags) t
+                   WHERE t.value NOT IN (SELECT value FROM json_each(s.disabled_tags))
+               ) END AS tags
+        FROM video_summaries s
+    """)
+
+
 def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE TABLE IF NOT EXISTS browser_sessions (
@@ -233,6 +248,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     conn.execute("""
         CREATE INDEX IF NOT EXISTS video_summary_queue ON video_summaries(status, retry_at)
     """)
+    _ensure_tag_preferences(conn)
     video_cols = {row[1] for row in conn.execute("PRAGMA table_info(videos)")}
     if "play_url" not in video_cols:
         conn.execute("ALTER TABLE videos ADD COLUMN play_url TEXT")
@@ -257,7 +273,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         SELECT v.id AS video_id, v.platform, v.user AS creator, v.interest_score,
                COALESCE(s.tags, '[]') AS tags, v.play_count
         FROM videos AS v
-        LEFT JOIN video_summaries AS s ON s.video_id = v.id AND s.status = 'ready'
+        LEFT JOIN active_summary_tags AS s ON s.video_id = v.id AND s.status = 'ready'
         WHERE v.playback_skipped = 0 AND v.interest_score IS NOT NULL
     """)
 

@@ -290,6 +290,11 @@ its source, and any AI tags. Choose a tag to filter the feed. Feed search also
 includes AI labels. In **Rate video**, enter comma-separated keywords in **My tags**
 and choose **Save & next**. Clear the field and save to remove your tags.
 Use **All tags** to filter by a personal tag. AI tags stay separate.
+
+Tap an AI tag in **Rate video** to disable it for that video. A line through
+the tag means it is excluded from AI tag filters, search by tag, and For You
+recommendations. Tap again to restore it. Both changes save immediately,
+even without a score. The original summary and title remain unchanged.
 The SQLite queue survives restarts.
 
 Configure `SUMMARY_ENABLED`, `SUMMARY_IDLE_SECONDS`, `SUMMARY_MODEL`,
@@ -446,6 +451,7 @@ project's `.mcp.json`.
 | `GET /api/videos?watched=false&user=&platform=&label=&starred=` | List videos (JSON), filterable by watched state, creator, `platform` (`douyin`/`youtube`), `label` (one of `label_categories` in the response), and `starred=true`. Each video includes `interest_score` (1-5 or null), `labels` (array), and `starred` (bool) |
 | `POST /api/videos/{id}/watched` | Body `{"watched": true\|false}` |
 | `POST /api/videos/{id}/score` | Body `{"score": 1-5\|null}` with optional `"labels": ["deep learning", "music"]`. An empty array clears personal tags. Omitting labels preserves them. |
+| `POST /api/videos/{id}/ai-tag` | Send `{"tag":"music","enabled":false}` to disable one AI tag on this video. Use `true` to restore it. |
 | `POST /api/videos/{id}/labels` | Disabled. Save personal tags via the score endpoint. |
 | `POST /api/videos/{id}/starred` | Body `{"starred": true\|false}` — plain bookmark flag, independent of watched/score, for a later review pass |
 | `POST /api/videos/{id}/watch_later` | Body `{"watch_later": true\|false}` — queue flag for long videos, independent of starred/score |

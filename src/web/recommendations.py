@@ -70,12 +70,12 @@ def select_picks(conn, query, params, limit):
     history = conn.execute("""
         SELECT f.platform, f.creator, v.title, v.labels, s.tags, s.source, f.interest_score
         FROM recommendation_feedback f JOIN videos v ON v.id = f.video_id
-        LEFT JOIN video_summaries s ON s.video_id=f.video_id AND s.status IN ('ready','classified')
+        LEFT JOIN active_summary_tags s ON s.video_id=f.video_id AND s.status IN ('ready','classified')
         WHERE f.interest_score BETWEEN 1 AND 5
     """).fetchall()
     candidates = conn.execute(f"""
         SELECT c.id, c.platform, c.user, c.title, c.labels, s.tags, s.source
-        FROM ({query}) c LEFT JOIN video_summaries s
+        FROM ({query}) c LEFT JOIN active_summary_tags s
         ON s.video_id = c.id AND s.status IN ('ready','classified')
         ORDER BY COALESCE(c.published_at, '') DESC, c.id DESC
     """, params).fetchall()

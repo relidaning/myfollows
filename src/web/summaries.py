@@ -135,14 +135,15 @@ def store_result(video_id, status, attempt, *, source=None, summary=None, tags=N
 def get_summary(video_id):
     with closing(common._db()) as conn:
         row = conn.execute("""
-            SELECT status, source, summary, tags, model, attempts, retry_at
+            SELECT status, source, summary, tags, model, attempts, retry_at, disabled_tags
             FROM video_summaries WHERE video_id = ?
         """, (video_id,)).fetchone()
         if row is None:
             exists = conn.execute("SELECT 1 FROM videos WHERE id = ?", (video_id,)).fetchone()
             return {"status": "backfill" if exists and runtime.SUMMARY_ENABLED else "unavailable"}
-    status, source, summary, tags, model, attempts, retry_at = row
+    status, source, summary, tags, model, attempts, retry_at, disabled_tags = row
     return {"status": status, "source": source, "summary": summary,
+            "disabled_tags": json.loads(disabled_tags),
             "tags": json.loads(tags or "[]"), "model": model, "attempts": attempts, "retry_at": retry_at,
             "will_retry": status in ("failed", "unavailable") and attempts < MAX_ATTEMPTS}
 
