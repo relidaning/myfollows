@@ -2415,7 +2415,7 @@ playerUnfollowBtn.addEventListener('click', () => {
   document.getElementById('playerUnfollowTitle').textContent =
     youtube ? `Unsubscribe from ${channel}?` : `Unfollow ${channel}?`;
   document.getElementById('playerUnfollowDetails').textContent =
-    `MyFollows will try to ${youtube ? 'unsubscribe on YouTube' : 'unfollow on Douyin'}. ${v.creator_id ? 'Videos with this channel ID' : 'Only this video (channel ID unavailable)'} will be removed locally even if the platform change fails.`;
+    `MyFollows will try to ${youtube ? 'unsubscribe on YouTube' : 'unfollow on Douyin'}. ${currentVideo.creator_id ? 'Videos with this channel ID' : 'Only this video (channel ID unavailable)'} will be removed locally even if the platform change fails.`;
   playerUnfollowConfirm.textContent = youtube ? 'Unsubscribe' : 'Unfollow';
   playerUnfollowDialog.showModal();
 });

@@ -144,6 +144,7 @@ def main():
         action.click()
         dialog = page.get_by_role("dialog", name="Unsubscribe from Sample?")
         assert dialog.is_visible()
+        assert "Only this video" in dialog.inner_text()
         assert dialog.get_by_role("button", name="Cancel").evaluate("(el) => el === document.activeElement")
         page.keyboard.press("Escape")
         assert not dialog.is_visible()
