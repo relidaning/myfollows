@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import sqlite3
 import secrets
+import threading
 from typing import Optional
 
 import runtime
@@ -36,17 +37,28 @@ def summary_frame_times(duration_seconds: float) -> tuple[float, ...]:
     return tuple(start + index * step for index in range(count))
 
 
-def _db() -> sqlite3.Connection:
-    DB_PATH.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(DB_PATH)
-    try:
-        with conn:
+_schema_lock = threading.Lock()
+_initialized_path = None
+
+
+def initialize_database():
+    """Serialize startup migrations across threads and both service processes."""
+    global _initialized_path
+    with _schema_lock:
+        if _initialized_path == DB_PATH and DB_PATH.exists():
+            return
+        DB_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with closing(sqlite3.connect(DB_PATH, timeout=30)) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             _ensure_schema(conn)
-    except Exception:
-        conn.close()
-        raise
-    return conn
+        _initialized_path = DB_PATH
+
+
+def _db() -> sqlite3.Connection:
+    # Scripts and imported ASGI apps can bypass the service entrypoints.
+    if _initialized_path != DB_PATH or not DB_PATH.exists():
+        initialize_database()
+    return sqlite3.connect(DB_PATH)
 
 
 def posting_key():
@@ -273,6 +285,15 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             thread INTEGER NOT NULL, remote_id TEXT NOT NULL, author TEXT, body TEXT NOT NULL,
             seen INTEGER NOT NULL DEFAULT 0, UNIQUE(thread,remote_id)
         )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS feed_chronological
+        ON videos(COALESCE(published_at, '') DESC, id DESC) WHERE playback_skipped = 0
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS videos_user ON videos(user)")
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS videos_labels ON videos(labels)
+        WHERE labels IS NOT NULL AND labels != ''
     """)
     creator_info = list(conn.execute("PRAGMA table_info(creators)"))
     creator_cols = {row[1] for row in creator_info}

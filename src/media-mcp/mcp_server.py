@@ -6,6 +6,7 @@ import logging
 from fastmcp import FastMCP
 from starlette.responses import JSONResponse
 
+import common
 import discussion
 import douyin
 import runtime
@@ -116,5 +117,6 @@ mcp.tool(youtube.unsubscribe, name="youtube_unsubscribe")
 
 if __name__ == "__main__":
     runtime.configure_logging()
+    common.initialize_database()
     logging.getLogger(__name__).info("Application started (MCP)")
     mcp.run(transport="http", host=runtime.MCP_HOST, port=runtime.MCP_PORT)

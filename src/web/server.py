@@ -933,6 +933,7 @@ app = Starlette(routes=routes, exception_handlers={ToolUnavailable: tool_error})
 
 if __name__ == "__main__":
     runtime.configure_logging()
+    common.initialize_database()
     common.posting_key()
     threading.Thread(target=comments.worker, args=(call_tool,), daemon=True, name="replies").start()
     _log.info("Application started")
