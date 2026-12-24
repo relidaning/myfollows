@@ -298,6 +298,10 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
     """)
     conn.execute("""
+        CREATE INDEX IF NOT EXISTS playback_history ON video_interactions(video_id, created_at)
+        WHERE event_type = 'play_start'
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS comment_threads (
             id INTEGER PRIMARY KEY, video_id TEXT NOT NULL, platform TEXT NOT NULL,
             title TEXT, parent TEXT NOT NULL, body TEXT NOT NULL, next_check INTEGER NOT NULL,

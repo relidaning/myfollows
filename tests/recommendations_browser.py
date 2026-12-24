@@ -51,6 +51,21 @@ def main():
         assert client.post('/api/videos/b/skip_playback').is_success
         assert client.post('/api/interactions', json={'events': [{}]}).status_code == 400
         assert [v['id'] for v in client.get('/api/videos/recommended').json()['videos']] == ['c']
+        assert client.post('/api/interactions', json={'events': [
+            {'type': 'play_start', 'feed': 'latest', 'id': 'a', 'position': 1}
+        ]}).is_success
+        page.evaluate('openSettings()')
+        page.get_by_role('link', name='History', exact=True).click()
+        page.locator('#historyList button', has_text='Past').click()
+        page.locator('#playerOverlay.show').wait_for()
+        assert page.evaluate('playerVideos.map(v => v.id)') == ['a']
+        with page.expect_response(lambda res: res.url.endswith('/interactions') and
+                                  res.request.post_data_json['events'][0]['feed'] == 'history') as replay:
+            page.evaluate('markPlayingVideoWatched()')
+        assert replay.value.ok
+        page.keyboard.press('Escape')
+        page.locator('#historyList button').wait_for()
+        assert page.locator('#historyList button').count() == 1
         db.close()
         browser.close()
         print('For You ranking, impressions, rating history and skip passed')

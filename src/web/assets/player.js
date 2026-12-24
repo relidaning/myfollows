@@ -252,7 +252,7 @@ async function loadPlayerSummary(videoId, generation) {
 }
 
 function openPlayer(v) {
-  if (!playerOverlay.classList.contains('show')) playerVideos = currentVideos.slice();
+  if (!playerOverlay.classList.contains('show')) playerVideos = (v.exposure?.feed === 'history' ? historyVideos : currentVideos).slice();
   playbackGeneration++;
   playbackCycleStarted = false;
   douyinRefresh?.abort();
@@ -715,6 +715,7 @@ function closePlayer() {
   douyinRefresh?.abort();
   douyinRefresh = null;
   clearTimeout(douyinRetryTimer);
+  if (currentVideo?.exposure?.feed === 'history') loadHistory();
   playerVideos = [];
   currentVideo = null;
   currentPlatform = null;
@@ -758,7 +759,7 @@ async function goToVideo(delta, {skipRating = false} = {}) {
   const nextIdx = idx + delta;
   if (nextIdx < 0) return;
   navLocked = true;
-  if (nextIdx >= playerVideos.length && feedHasMore) {
+  if (nextIdx >= playerVideos.length && feedHasMore && currentVideo.exposure?.feed !== 'history') {
     const generation = playbackGeneration;
     await loadMoreVideos();
     if (generation !== playbackGeneration) { navLocked = false; return; }
@@ -960,8 +961,10 @@ document.addEventListener('keydown', window.myfollowsKeydown = (e) => {
     // so Escape doesn't skip past it straight to closing the whole player.
     if (playerSheet.classList.contains('show')) { closeSheet(); return; }
     if (!playerAiPanel.hidden) { showPlayerAiPanel(false); playerAiToggle.focus(); return; }
+    if (currentVideo?.exposure?.feed === 'history') { closePlayer(); return; }
     closePlayer(); closeSidebar(); closeTools(); return;
   }
+  if (isSettingsRoute() && !playerOverlay.classList.contains('show')) return;
   if (playerAiPanel.contains(e.target)) return;
   if (playerRatingTags.contains(e.target) && [' ', 'Enter'].includes(e.key)) return;
 

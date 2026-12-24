@@ -65,6 +65,7 @@ function isSettingsRoute() { return location.hash.startsWith('#settings'); }
 function syncSettingsPage() {
   const open = isSettingsRoute();
   if (feedMenu.open) feedMenu.close();
+  if (open && !headerControls.classList.contains('open')) queueMicrotask(() => loadHistory());
   document.body.classList.toggle('settings-open', open);
   headerControls.classList.toggle('open', open);
   if (open) queueMicrotask(pollSummaries);

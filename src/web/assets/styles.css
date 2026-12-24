@@ -833,3 +833,11 @@
   .rail-btn:hover { background: rgba(49,62,82,.85); border-color: rgba(255,255,255,.3); }
   #playerStarToggle.active, #playerWatchLaterToggle.active { background: rgba(145,186,255,.2); border-color: rgba(145,186,255,.5); color: #b5d1ff; }
   #playerStarToggle.active svg { fill: currentColor; }
+
+  #historyList { max-height: 48vh; overflow-y: auto; }
+  #historyList button { display: flex; align-items: center; gap: 12px; width: 100%; padding: 10px 4px; text-align: left; white-space: normal; }
+  #historyList img { width: 25%; aspect-ratio: 16/9; object-fit: cover; border-radius: 6px; }
+  #historyList span { min-width: 0; overflow-wrap: anywhere; }
+  #historyList strong { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+  #historyList small { display: block; color: var(--text-dim); margin-top: 4px; }
+  #historyMore { margin-top: 8px; width: 100%; }

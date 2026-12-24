@@ -217,7 +217,7 @@ async def api_interactions(request: Request) -> Response:
     rows = []
     for event in events:
         if (not isinstance(event, dict) or event.get("type") not in ("impression", "play_start")
-                or event.get("feed") not in ("latest", "for_you")
+                or event.get("feed") not in ("latest", "for_you", "history")
                 or type(event.get("position")) is not int or not 1 <= event["position"] <= 1000000
                 or not isinstance(event.get("id"), str)):
             return JSONResponse({"error": "Invalid interaction"}, status_code=400)
@@ -295,7 +295,7 @@ def _set_watched(video_id, watched):
 def _save_feedback(video_id, field, value, event, exposure=None, labels=None):
     feed = position = version = None
     if isinstance(exposure, dict) and exposure.get("id") == video_id:
-        if (exposure.get("feed") in ("latest", "for_you")
+        if (exposure.get("feed") in ("latest", "for_you", "history")
                 and type(exposure.get("position")) is int and 1 <= exposure["position"] <= 1000000):
             feed, position = exposure["feed"], exposure["position"]
             version = "local-v1" if feed == "for_you" else None

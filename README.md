@@ -597,6 +597,10 @@ unscored video's star row looked like it wasn't rendering at all. Fixed by
 matching the visible-but-secondary treatment already used for `.user`/
 `.date` elsewhere (`var(--text-dim)`).
 
+## Watch history
+
+Open **Settings → History** to replay videos from either platform. The list uses recorded playback starts across this installation, including unlisted creators. Each video appears once, ordered by its latest play. Manually marking a video watched does not add it. Videos skipped for playback problems stay hidden.
+
 ## For You and rating history
 
 **Latest** is the default chronological feed. **For You** selects up to 50

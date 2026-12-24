@@ -61,7 +61,7 @@ class FeedPaginationTests(unittest.TestCase):
                               (f'{i:03}', 'youtube' if i % 2 else 'douyin', 'Straße %_ video' if i == 0 else f'Video {i}',
                                'Alpha' if i % 3 else 'Beta', None if i < 3 else '2026-11-16T12:00:00',
                                i % 2, i % 2, 'ai_tech' if i % 2 else 'english'))
-        self.conn.execute("CREATE TABLE video_interactions(video_id,event_type,value,feed_type,position,recommendation_version)")
+        self.conn.execute("CREATE TABLE video_interactions(video_id,event_type,value,feed_type,position,recommendation_version,created_at TEXT)")
         self.conn.execute("CREATE VIEW recommendation_feedback AS SELECT id video_id, platform, user creator, interest_score, '[]' tags FROM videos WHERE interest_score IS NOT NULL AND playback_skipped=0")
         tree = ast.parse((ROOT / 'src/web/server.py').read_text())
         routes = [n for n in tree.body if isinstance(n, (ast.AsyncFunctionDef, ast.FunctionDef))
@@ -83,6 +83,16 @@ class FeedPaginationTests(unittest.TestCase):
 
     def page(self, **params):
         return asyncio.run(self.route(SimpleNamespace(query_params=params)))
+
+    def test_history_uses_latest_play_per_video_across_pages(self):
+        self.conn.executemany("INSERT INTO video_interactions(video_id,event_type,created_at) VALUES (?,?,?)",
+                              [('001','play_start','2025'), ('002','play_start','2026'),
+                               ('001','play_start','2027'), ('003','impression','2028')])
+        first = self.page(history='true', limit='1')
+        self.assertEqual(first['videos'][0]['id'], '001')
+        self.assertEqual(first['videos'][0]['last_played'], '2027')
+        rest = self.page(history='true', limit='10', cursor=first['next_cursor'])
+        self.assertEqual([v['id'] for v in rest['videos']], ['002'])
 
     def test_playback_skip_hides_video_from_feed_and_search(self):
         result = asyncio.run(self.skip_route(SimpleNamespace(path_params={'video_id': '122'})))

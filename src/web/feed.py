@@ -48,11 +48,20 @@ def list_videos(conn, params_in, recommended=False):
     # LEFT JOIN creators to know whether this video's creator is unlisted —
     # unlisted is a creator-level flag (see /api/creators/unlist), not a
     # videos column, so it isn't in _VIDEO_COLUMNS.
+    history = not recommended and params_in.get("history") == "true"
+    extra = ", plays.last_played" if history else ""
     query = (
         f"SELECT {', '.join('v.' + c for c in _VIDEO_COLUMNS)}, "
-        f"COALESCE(cr.unlisted, 0), {_HAS_SUMMARY_SQL} "
+        f"COALESCE(cr.unlisted, 0), {_HAS_SUMMARY_SQL}{extra} "
         "FROM videos v LEFT JOIN creators cr ON cr.platform = v.platform AND cr.name = v.user"
     )
+    sort_key = "COALESCE(v.published_at, '')"
+    if history:
+        query += """ JOIN (
+            SELECT video_id, MAX(created_at) AS last_played
+            FROM video_interactions WHERE event_type = 'play_start' GROUP BY video_id
+        ) AS plays ON plays.video_id = v.id"""
+        sort_key = "plays.last_played"
     conditions = ["v.playback_skipped = 0"]
     params: list = []
     if watched_param is not None:
@@ -99,7 +108,7 @@ def list_videos(conn, params_in, recommended=False):
     if recommended:
         conditions.extend(["v.interest_score IS NULL", "v.watched = 0"])
     if position:
-        conditions.append("(COALESCE(v.published_at, ''), v.id) < (?, ?)")
+        conditions.append(f"({sort_key}, v.id) < (?, ?)")
         params.extend(position)
     if conditions:
         query += " WHERE " + " AND ".join(conditions)
@@ -116,7 +125,7 @@ def list_videos(conn, params_in, recommended=False):
         rows = [by_id[vid] for vid in reasons]
         _log.info("For You picks=%d elapsed_ms=%.1f", len(rows), (time.monotonic()-started)*1000)
     else:
-        query += " ORDER BY COALESCE(v.published_at, '') DESC, v.id DESC"
+        query += f" ORDER BY {sort_key} DESC, v.id DESC"
         if page_limit is not None:
             query += ' LIMIT ?'
             params.append(page_limit + 1)
@@ -130,7 +139,10 @@ def list_videos(conn, params_in, recommended=False):
         groups = conn.execute("SELECT DISTINCT labels FROM videos WHERE labels IS NOT NULL AND labels != ''")
         metadata["label_categories"] = sorted({tag for group, in groups for tag in group.split(",") if tag})
 
-    videos = [dict(zip(_VIDEO_COLUMNS + ["unlisted", "has_summary"], row)) for row in rows]
+    columns = _VIDEO_COLUMNS + ["unlisted", "has_summary"]
+    if history:
+        columns.append("last_played")
+    videos = [dict(zip(columns, row)) for row in rows]
     for v in videos:
         if recommended:
             v["reason"] = reasons[v["id"]]
@@ -146,6 +158,6 @@ def list_videos(conn, params_in, recommended=False):
         next_cursor = None
         if has_more and videos:
             last = videos[-1]
-            next_cursor = base64.urlsafe_b64encode(json.dumps([last['published_at'] or '', last['id']]).encode()).decode().rstrip('=')
+            next_cursor = base64.urlsafe_b64encode(json.dumps([last['last_played' if history else 'published_at'] or '', last['id']]).encode()).decode().rstrip('=')
         payload.update(has_more=has_more, next_cursor=next_cursor)
     return payload

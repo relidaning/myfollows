@@ -54,7 +54,7 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
 
 <section id="headerControls" aria-labelledby="settingsTitle">
   <div class="settings-heading"><div><h1 id="settingsTitle" tabindex="-1">Settings</h1><p>Shape your feed and manage who you follow.</p></div><button id="settingsBack">Back to feed</button></div>
-  <nav class="settings-nav" aria-label="Settings sections"><a href="#settings-feed">Feed</a><a href="#settings-creators">Channels &amp; creators</a><a href="#settings-sync">Sync</a><a href="#settings-summaries">AI summaries</a><a href="#settings-account">Accounts</a></nav>
+  <nav class="settings-nav" aria-label="Settings sections"><a href="#settings-feed">Feed</a><a href="#settings-history">History</a><a href="#settings-creators">Channels &amp; creators</a><a href="#settings-sync">Sync</a><a href="#settings-summaries">AI summaries</a><a href="#settings-account">Accounts</a></nav>
   <div class="settings-columns">
     <div class="settings-column">
       <section class="settings-section" id="settings-feed"><h2>Feed preferences</h2><p>Choose which videos appear in your feed.</p>
@@ -73,6 +73,13 @@ for (const type of ['keydown', 'keypress', 'keyup']) {
     </select>
     <label class="check"><input type="checkbox" id="showUnlisted"> Show unlisted</label>
 
+      </section>
+      <section class="settings-section" id="settings-history">
+        <h2>Watch history</h2>
+        <p>Videos you played here, most recent first. Select one to replay it.</p>
+        <div id="historyList"></div>
+        <div id="historyStatus" role="status"></div>
+        <div><button id="historyMore" type="button" hidden>Load more</button></div>
       </section>
       <section class="settings-section" id="settings-sync"><h2>Sync</h2>
         <p>Sync adds recent videos from the creators you follow. It runs in the background while you browse.</p>

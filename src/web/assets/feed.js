@@ -118,7 +118,7 @@ async function loadMoreVideos() {
         impressions.observe(element);
       });
       grid.appendChild(fragment);
-      if (playerOverlay.classList.contains('show')) {
+      if (playerOverlay.classList.contains('show') && currentVideo?.exposure?.feed !== 'history') {
         const queued = new Set(playerVideos.map(v => v.id));
         playerVideos.push(...page.filter(v => !queued.has(v.id)));
       }
@@ -166,4 +166,55 @@ function loadVideos() {
   grid.replaceChildren();
   empty.style.display = 'none';
   return loadMoreVideos();
+}
+
+const historyList = document.getElementById('historyList');
+const historyMore = document.getElementById('historyMore');
+const historyStatus = document.getElementById('historyStatus');
+let historyVideos = [];
+let historyCursor = null;
+let historyRequest;
+historyMore.addEventListener('click', () => loadHistory(historyCursor));
+
+async function loadHistory(cursor = null) {
+  historyRequest?.abort();
+  const request = historyRequest = new AbortController();
+  const params = new URLSearchParams({history: 'true', show_unlisted: 'true', limit: '20'});
+  if (cursor) params.set('cursor', cursor);
+  else {
+    historyVideos = [];
+    historyList.replaceChildren();
+    historyList.scrollTop = 0;
+  }
+  historyMore.hidden = true;
+  historyStatus.textContent = 'Loading history…';
+  try {
+    const response = await fetch('/api/videos?' + params, {signal: request.signal});
+    if (!response.ok) throw new Error('History unavailable');
+    const data = await response.json();
+    if (request.signal.aborted) return;
+    for (const video of data.videos) {
+      historyVideos.push(video);
+      video.exposure = {id: video.id, feed: 'history', position: historyVideos.length};
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.innerHTML = '<img loading="lazy" alt=""><span><strong></strong><small></small></span>';
+      if (video.thumbnail_url) row.querySelector('img').src = video.thumbnail_url;
+      row.querySelector('strong').textContent = video.title || '(untitled)';
+      row.querySelector('small').textContent = [video.platform === 'youtube' ? 'YouTube' : 'Douyin',
+        video.user, new Date(video.last_played).toLocaleString()].join(' · ');
+      row.addEventListener('click', () => openPlayer(video));
+      historyList.append(row);
+    }
+    historyStatus.textContent = historyVideos.length ? '' : 'No videos played yet.';
+    historyCursor = data.next_cursor;
+    historyMore.textContent = 'Load more';
+    historyMore.hidden = !historyCursor;
+  } catch (error) {
+    if (request.signal.aborted) return;
+    historyStatus.textContent = 'Could not load history.';
+    historyCursor = cursor;
+    historyMore.textContent = 'Retry';
+    historyMore.hidden = false;
+  }
 }
